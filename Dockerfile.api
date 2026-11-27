@@ -23,6 +23,8 @@ USER bun
 CMD ["bun", "--no-env-file", "scripts/db/restore-aware-setup.ts"]
 
 FROM runtime-base AS api
+COPY apps/message-worker/src/agent ./apps/message-worker/src/agent
+COPY packages/ai-deepseek/src ./packages/ai-deepseek/src
 ENV NODE_ENV=production \
     API_HOST=0.0.0.0 \
     API_PORT=3001

@@ -3,6 +3,7 @@ import cookie from "@fastify/cookie";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AuthService } from "@agendia/auth";
+import type { ConversationSummarizer, ToolConversationProvider } from "@agendia/domain";
 import { makeSafeError, AppointmentRecordSchema, AvailabilitySlotSchema, ManualAppointmentCreateSchema, ManualAppointmentChangeSchema, ManualAppointmentNotesSchema, ManualAppointmentStateSchema, AppointmentOperationKeySchema, AppointmentOperationReceiptSchema } from "@agendia/contracts";
 import {
   tenantContext,
@@ -24,6 +25,7 @@ import { registerBusinessClosureRoutes, registerBusinessCalendarRoutes } from ".
 import { registerAppointmentOperationRoutes, registerAppointmentListRoute, registerAppointmentRoutes } from "./routes/appointments.ts";
 import { registerAuthRoutes } from "./routes/auth.ts";
 import { registerAdministrationRoutes } from "./routes/administration.ts";
+import { registerAdminAgentSimulationRoutes } from "./routes/admin-agent-simulation.ts";
 import { createHttpAuth } from "./auth/http-auth.ts";
 import { legacyApi } from "./auth/legacy-api.ts";
 import type { Session } from "./routes/context.ts";
@@ -35,6 +37,8 @@ export interface ApiOptions {
   absoluteTtlMs?: number;
   idleTtlMs?: number;
   linkCodeKey?: Buffer;
+  simulationProvider?: ToolConversationProvider;
+  simulationSummarizer?: ConversationSummarizer;
 }
 const credentials = z.object({
   email: z.string().email(),
@@ -159,6 +163,8 @@ export function buildApi(input: AuthService | ApiOptions) {
     return auth;
   };
   registerAdministrationRoutes(app, { pools, fail, requireAdmin, adminWrite });
+  registerAdminAgentSimulationRoutes(app, { pools, fail, requireAdmin,
+    provider: input.simulationProvider, summarizer: input.simulationSummarizer });
 
   const requireTenant = async (
     request: FastifyRequest,
