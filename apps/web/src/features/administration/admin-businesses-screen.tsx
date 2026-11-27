@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import type { Business, Registration, ResponseTiming } from "../../api/api-client";
 import { useOutsideDismiss } from "../../components/dialog-dismiss";
 import { MAX_REPLY_DELAY_SECONDS, MAX_INACTIVITY_RESET_SECONDS, ReplyPacingSchema } from "../../../../../packages/domain/src/messaging/reply-pacing.ts";
+import { AdminAgentSimulation } from "./admin-agent-simulation";
 import { AdminIcon } from "./admin-icons";
 
 type Props = {
@@ -215,6 +216,7 @@ export function AdminScreenContent({ section, businesses, responseTiming, saveRe
           <p className="adm-caption">Podés aprobar la solicitud para crear el negocio o rechazarla. Ambas decisiones requieren confirmación.</p></>}
         {business && <><Meta rows={[["Estado operativo", <Status value={business.status} operation />], ["Asistente IA", <Status value={business.agentStatus} />], ["WhatsApp", <Status value={business.whatsappStatus} />],
           ["Alta · UTC", formatCreated(business.createdAt)], ["Última actividad técnica · UTC", formatActivityTimestamp(business.lastTechnicalActivityAt)]]} />
+          <AdminAgentSimulation key={business.id} business={business} disabled={busy} />
           <div className="adm-danger-zone"><div><strong>Eliminar negocio</strong><p>Esta acción es irreversible y retira los datos activos. Se conserva la auditoría histórica.</p></div>
             <button type="button" className="danger" aria-label={`Eliminar ${business.name}`} disabled={busy} onClick={() => setConfirmation(remove(business))}><AdminIcon name="trash" />Eliminar</button></div></>}
         {view?.kind === "timing" && <form id="adm-timing-form" className="adm-timing-form" aria-busy={pending} onSubmit={saveTiming}>

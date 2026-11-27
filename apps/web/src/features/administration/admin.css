@@ -43,11 +43,11 @@
 .adm-shell .admin-feedback { display: grid; gap: 8px; justify-items: start; }
 .adm-shell .admin-feedback [role="status"] { padding: 8px 12px; border-radius: 10px; background: #e8efe6; color: #2b5941; }
 .adm-shell [role="alert"] { padding: 8px 12px; border: 1px solid #efd4cd; border-radius: 10px; background: #fff1ed; color: #8a3524; }
-.adm-shell :is(.admin-feedback, .adm-review-actions, .adm-empty, .adm-settings-compact, .adm-dialog-footer, .adm-danger-zone) button {
+.adm-shell :is(.admin-feedback, .adm-review-actions, .adm-empty, .adm-settings-compact, .adm-dialog-footer, .adm-danger-zone, .adm-simulation-tools) button {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 9px 13px; min-height: 40px;
   border: 1px solid #d9e4d9; border-radius: 11px; background: #f4f8f2; color: #22563d; font-size: 12px; font-weight: 770;
 }
-.adm-shell :is(.admin-feedback, .adm-review-actions, .adm-empty, .adm-settings-compact, .adm-dialog-footer, .adm-danger-zone) button:hover:not(:disabled) { filter: brightness(.94); }
+.adm-shell :is(.admin-feedback, .adm-review-actions, .adm-empty, .adm-settings-compact, .adm-dialog-footer, .adm-danger-zone, .adm-simulation-tools) button:hover:not(:disabled) { filter: brightness(.94); }
 .adm-shell button.primary { background: var(--adm-pine); border-color: var(--adm-pine); color: #fffaee; }
 .adm-shell button.danger { background: var(--adm-pane); border-color: #e1e8e0; color: #a24832; }
 .adm-shell button.danger-solid { background: #a23f2a; border-color: #a23f2a; color: #fffafa; }
@@ -140,6 +140,12 @@
 .adm-danger-zone strong { font-size: 13px; color: #9c3e2b; }
 .adm-danger-zone p { font-size: 11px; line-height: 1.5; margin-top: 5px; max-width: 330px; }
 .adm-shell .adm-danger-zone button { padding: 12px 16px; font-size: 13px; font-weight: 760; }
+.adm-simulation-log { min-height: 5rem; max-height: min(260px, 32dvh); overflow: auto; overscroll-behavior: contain; padding: 10px; border: 1px solid #e1e8df; border-radius: 12px; }
+.adm-simulation-log ol { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.adm-simulation-log li { width: fit-content; max-width: 100%; padding: 8px 11px; border-radius: 10px; background: var(--adm-pane); white-space: pre-wrap; overflow-wrap: anywhere; }
+.adm-simulation-log li[data-sender="Vos"] { justify-self: end; background: #e4eee3; }
+.adm-simulation-input { display: grid; gap: 6px; font-size: 13px; font-weight: 740; }
+.adm-simulation-input textarea { width: 100%; padding: 9px 11px; border: 1px solid #dce6da; border-radius: 12px; background: var(--adm-pane); color: #173c28; font: inherit; resize: vertical; }
 .adm-timing-form { display: grid; gap: 12px; }
 .adm-timing-input { display: grid; gap: 6px; }
 .adm-timing-input label { color: #1a412d; font-size: 13px; font-weight: 780; }
