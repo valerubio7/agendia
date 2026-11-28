@@ -1,130 +1,149 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, type Business } from "../../api/api-client";
-import { useOutsideDismiss } from "../../components/dialog-dismiss";
-import { AdminIcon } from "./admin-icons";
+import { AdminAvatar, AdminIcon } from "./admin-icons";
 
 type Message = { sender: "Vos" | "Agente"; text: string };
+type Thread = {
+  simulationId: string | null;
+  messages: Message[];
+  draft: string;
+  pending: "start" | "send" | null;
+  failure: "start" | "send" | null;
+};
+const empty: Thread = { simulationId: null, messages: [], draft: "", pending: null, failure: null };
 const MAX_MESSAGE_LENGTH = 4000;
 
-export function AdminAgentSimulation({ business, disabled }: { business: Business; disabled: boolean }) {
-  const [opened, setOpened] = useState(false);
-  const [simulationId, setSimulationId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [draft, setDraft] = useState("");
-  const [pending, setPending] = useState<"start" | "send" | null>(null);
-  const [error, setError] = useState("");
-  const canSend = simulationId !== null && pending === null && draft.length <= MAX_MESSAGE_LENGTH && draft.trim().length > 0;
-  const request = useRef<AbortController | null>(null);
-  const launcher = useRef<HTMLButtonElement>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
-  const closeButton = useRef<HTMLButtonElement>(null);
+export function AdminAgentSimulation({ businesses, disabled, feedback }: { businesses: Business[]; disabled: boolean; feedback: ReactNode }) {
+  const [selected, setSelected] = useState<string>();
+  const [reading, setReading] = useState(false);
+  const [query, setQuery] = useState("");
+  const [threads, setThreads] = useState<Record<string, Thread>>({});
+  const requests = useRef(new Map<string, AbortController>());
+  const search = useRef<HTMLInputElement>(null);
+  const row = useRef<HTMLButtonElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
+  const moveFocus = useRef(false);
+  const business = businesses.find(item => item.id === selected) ?? businesses[0];
+  const thread = (business && threads[business.id]) ?? empty;
+  const visible = businesses.filter(item => item.name.toLocaleLowerCase("es-AR").includes(query.trim().toLocaleLowerCase("es-AR")));
+  const canSend = !disabled && !thread.pending && thread.failure !== "send" && thread.draft.length <= MAX_MESSAGE_LENGTH && !!thread.draft.trim();
 
-  useLayoutEffect(() => () => request.current?.abort(), []);
   useLayoutEffect(() => {
-    if (!opened || !dialog.current) return;
-    dialog.current.showModal();
-    closeButton.current?.focus();
-  }, [opened]);
+    const current = requests.current;
+    return () => { current.forEach(request => request.abort()); current.clear(); };
+  }, []);
+  useLayoutEffect(() => {
+    if (moveFocus.current) {
+      moveFocus.current = false;
+      (reading ? back.current : row.current ?? search.current)?.focus();
+    }
+  }, [reading, selected]);
   useLayoutEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [messages]);
+  }, [business?.id, reading, thread.messages, thread.pending, thread.failure]);
 
-  function clearConversation() {
-    request.current?.abort();
-    request.current = null;
-    setSimulationId(null);
-    setMessages([]);
-    setDraft("");
-    setPending(null);
-    setError("");
+  function update(id: string, change: Partial<Thread>) {
+    setThreads(previous => ({ ...previous, [id]: { ...(previous[id] ?? empty), ...change } }));
   }
 
-  async function run(turn?: { id: string; text: string }) {
-    if (!turn) clearConversation();
+  async function run(id: string, current: Thread, reset = false) {
     const controller = new AbortController();
     const { signal } = controller;
-    request.current = controller;
-    setPending(turn ? "send" : "start");
+    if (reset) requests.current.get(id)?.abort();
+    requests.current.set(id, controller);
+    let stage: NonNullable<Thread["pending"]> = current.simulationId ? "send" : "start";
+    update(id, { ...(reset ? empty : {}), pending: stage, failure: null });
     try {
-      if (turn) {
-        const { text } = await api.sendSimulationMessage(business.id, turn.id, turn.text, signal);
-        if (signal.aborted) return;
-        if (text !== null && typeof text !== "string") throw new TypeError("Invalid simulation reply");
-        setMessages(previous => [...previous, { sender: "Vos", text: turn.text },
-          ...(text === null ? [] : [{ sender: "Agente" as const, text }])]);
-        setDraft("");
-      } else {
-        const { simulationId } = await api.createSimulation(business.id, signal);
+      let simulationId = current.simulationId;
+      if (!simulationId) {
+        ({ simulationId } = await api.createSimulation(id, signal));
         if (signal.aborted) return;
         if (typeof simulationId !== "string" || !simulationId.trim()) throw new TypeError("Invalid simulation ID");
-        setSimulationId(simulationId);
+      }
+      if (reset) {
+        update(id, { simulationId });
+      } else {
+        stage = "send";
+        update(id, { pending: stage });
+        const { text } = await api.sendSimulationMessage(id, simulationId, current.draft, signal);
+        if (signal.aborted) return;
+        if (text !== null && typeof text !== "string") throw new TypeError("Invalid simulation reply");
+        update(id, { simulationId, draft: "", messages: [...current.messages, { sender: "Vos", text: current.draft },
+          ...(text === null ? [] : [{ sender: "Agente" as const, text }])] });
       }
     } catch {
-      if (signal.aborted) return;
-      // A failed response does not establish whether the server processed the turn.
-      setSimulationId(null);
-      setError(turn ? "No se pudo confirmar el envío. Iniciá una nueva conversación." : "No se pudo iniciar la simulación. Volvé a intentar.");
+      // An unconfirmed send may have reached the server. Never replay it into that chat.
+      if (!signal.aborted) update(id, { simulationId: null, failure: stage });
     } finally {
       if (!signal.aborted) {
-        request.current = null;
-        setPending(null);
+        requests.current.delete(id);
+        update(id, { pending: null });
       }
     }
   }
 
   function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canSend || !simulationId || request.current) return;
+    if (!business || !canSend || requests.current.has(business.id)) return;
     composer.current?.focus();
-    void run({ id: simulationId, text: draft });
+    void run(business.id, thread);
   }
 
-  function close() {
-    clearConversation();
-    dialog.current?.close();
-    setOpened(false);
-    launcher.current?.focus();
-  }
-  const backdrop = useOutsideDismiss(close);
-
-  return <>
-    <div className="adm-simulation-tools">
-      <button ref={launcher} type="button" className="primary" aria-haspopup="dialog" disabled={disabled} onClick={() => {
-        setOpened(true);
-        void run();
-      }}>Probar agente</button>
-    </div>
-    {opened && <dialog ref={dialog} className="adm-dialog" aria-labelledby="adm-simulation-title" aria-describedby="adm-simulation-notice"
-      {...backdrop} onCancel={event => { event.preventDefault(); event.stopPropagation(); close(); }}>
-      <header className="adm-dialog-head">
-        <span className="adm-dialog-icon"><AdminIcon name="briefcase" /></span>
-        <h2 id="adm-simulation-title">Probar agente</h2>
-        <button ref={closeButton} type="button" className="adm-dialog-close" aria-label="Cerrar" onClick={close}><AdminIcon name="x" /></button>
-      </header>
-      <div className="adm-dialog-body">
-        <div className="adm-modal-intro"><strong>{business.name}</strong></div>
-        <p id="adm-simulation-notice" className="adm-timing-note">Simulación: no se registran turnos reales ni se envían mensajes por WhatsApp.</p>
-        <div ref={log} className="adm-simulation-log" role="log" aria-label="Conversación simulada" tabIndex={0}>
-          <ol role="list">{messages.map(({ sender, text }, index) => <li key={index} data-sender={sender}><strong>{sender}:</strong> {text}</li>)}</ol>
+  return <main className="adm-app adm-agents" data-ui="admin-screen" aria-label="Chat de prueba" aria-describedby="adm-agents-notice">
+    <span id="adm-agents-notice" hidden>No se registran turnos reales ni se envían mensajes por WhatsApp.</span>
+    {feedback}
+    <div className="adm-review-sheet adm-inbox" data-reading={reading && !!business}>
+      <aside className="adm-threads" aria-label="Negocios">
+        <input ref={search} type="text" role="searchbox" inputMode="search" aria-label="Buscar negocio" placeholder="Buscar negocio…"
+          value={query} onChange={event => setQuery(event.target.value)} />
+        <div>{visible.map(item => <button type="button" className="adm-thread-row" key={item.id} aria-label={item.name} aria-pressed={business?.id === item.id}
+          ref={business?.id === item.id ? row : undefined} onClick={() => {
+            moveFocus.current = window.matchMedia("(max-width: 700px)").matches;
+            setSelected(item.id);
+            setReading(true);
+          }}>
+          <AdminAvatar name={item.name} /><span><strong>{item.name}</strong><small>{threads[item.id]?.messages.at(-1)?.text ?? "Sin mensajes"}</small></span>
+        </button>)}</div>
+        {visible.length === 0 && <p role="status">{businesses.length ? "Sin coincidencias" : "Aún no hay negocios"}</p>}
+      </aside>
+      {business && <section className="adm-thread" aria-label={`Chat con ${business.name}`}>
+        <header className="adm-thread-tools">
+          <div className="adm-thread-who">
+            <button ref={back} type="button" className="adm-thread-back" aria-label="Volver a los negocios" onClick={() => {
+              moveFocus.current = true;
+              setReading(false);
+            }}><AdminIcon name="back" /></button>
+            <strong>{business.name}</strong>
+          </div>
+          <button type="button" className="adm-thread-reset" aria-label="Nueva conversación" title="Nueva conversación" disabled={disabled} onClick={() => {
+            composer.current?.focus();
+            void run(business.id, empty, true);
+          }}><AdminIcon name="newChat" /></button>
+        </header>
+        <div className="adm-thread-scroll" ref={log} role="region" aria-label="Historial del chat" tabIndex={0}>
+          <div role="log" aria-label="Conversación">
+            <ol role="list">{thread.messages.map(({ sender, text }, index) => <li key={index} data-sender={sender}><b>{sender}</b>{" "}<p>{text}</p></li>)}</ol>
+          </div>
+          {!thread.messages.length && !thread.pending && !thread.failure && <p className="adm-thread-status">Escribí el primer mensaje para {business.name}.</p>}
+          <p className="adm-thread-status" role="status">{thread.pending === "start" ? "Iniciando conversación…" : thread.pending === "send" ? "Esperando respuesta…" : ""}</p>
+          {thread.failure && <p role="alert">{thread.failure === "start" ? "No se pudo iniciar la simulación. Volvé a intentar." : "No se pudo confirmar el envío. Iniciá una nueva conversación."}</p>}
         </div>
-        <p className="adm-caption" role="status">{pending === "start" ? "Iniciando simulación…" : pending === "send" ? "Esperando respuesta…" : ""}</p>
-        {error && <p role="alert">{error}</p>}
-        <form id="adm-simulation-form" aria-busy={pending !== null} onSubmit={send}>
-          <label className="adm-simulation-input">Mensaje
-            <textarea ref={composer} rows={2} value={draft} maxLength={MAX_MESSAGE_LENGTH} aria-describedby="adm-simulation-message-limit"
-              readOnly={!simulationId || pending !== null} onChange={event => setDraft(event.target.value)} />
-          </label>
-          <small id="adm-simulation-message-limit" className="adm-caption">Máximo {MAX_MESSAGE_LENGTH} caracteres.</small>
+        <form className="adm-thread-compose" aria-busy={!!thread.pending} onSubmit={send}>
+          <textarea ref={composer} rows={2} maxLength={MAX_MESSAGE_LENGTH} aria-label="Mensaje" aria-describedby="adm-thread-limit"
+            placeholder="Escribí un mensaje…" readOnly={disabled || !!thread.pending || thread.failure === "send"} value={thread.draft}
+            onChange={event => update(business.id, { draft: event.target.value })} onKeyDown={event => {
+              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+              event.preventDefault();
+              if (!event.repeat && canSend) event.currentTarget.form?.requestSubmit();
+            }} />
+          <span id="adm-thread-limit" hidden>Máximo {MAX_MESSAGE_LENGTH} caracteres.</span>
+          <button type="submit" className="primary adm-thread-send" aria-label="Enviar mensaje" title="Enviar mensaje" disabled={!canSend}><AdminIcon name="send" /></button>
         </form>
-      </div>
-      <footer className="adm-dialog-footer">
-        <button type="button" onClick={() => void run()}>Nueva conversación</button>
-        <button type="submit" form="adm-simulation-form" className="primary" disabled={!canSend}>Enviar</button>
-      </footer>
-    </dialog>}
-  </>;
+      </section>}
+    </div>
+  </main>;
 }

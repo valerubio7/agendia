@@ -1,5 +1,7 @@
 # Simulación de agente para administradores
 
+En el panel de administración, abrí **Agentes** y elegí un negocio. En el teléfono, la flecha vuelve a la bandeja. Cada negocio mantiene su conversación y su borrador mientras el panel está abierto y cambiás de negocio. El primer envío inicia un chat vacío; Enter envía, Shift+Enter agrega un salto de línea. **Nueva conversación** reemplaza solo el chat y el borrador del negocio seleccionado. Si el envío no se pudo confirmar, no se repite: iniciá una nueva conversación. Al salir de Agentes o recargar se pierden los chats y borradores de la pantalla.
+
 Ambas rutas requieren una sesión de administrador de plataforma, el encabezado `Origin` configurado para la aplicación y el `X-CSRF-Token` de esa sesión. Las respuestas usan `Cache-Control: no-store`.
 
 - `POST /admin/businesses/:id/simulations` (sin cuerpo): `201 { "simulationId": "<uuid>" }`. Cada llamada exitosa empieza una conversación vacía. Si se envía un cuerpo JSON, la API responde `400`.

@@ -6,7 +6,7 @@ import type { Business, Registration, ResponseTiming } from "../../api/api-clien
 import { useOutsideDismiss } from "../../components/dialog-dismiss";
 import { MAX_REPLY_DELAY_SECONDS, MAX_INACTIVITY_RESET_SECONDS, ReplyPacingSchema } from "../../../../../packages/domain/src/messaging/reply-pacing.ts";
 import { AdminAgentSimulation } from "./admin-agent-simulation";
-import { AdminIcon } from "./admin-icons";
+import { AdminAvatar as Avatar, AdminIcon } from "./admin-icons";
 
 type Props = {
   businesses: Business[];
@@ -36,9 +36,6 @@ const labels = { active: "Activo", suspended: "Suspendido", inactive: "Inactivo"
 function Status({ value, operation = false }: { value: keyof typeof labels; operation?: boolean }) {
   return <span className={`adm-status${operation ? ` admin-status--business-${value}` : ""}`} data-status={value}>{labels[value]}</span>;
 }
-function Avatar({ name, warm = false }: { name: string; warm?: boolean }) {
-  return <span className={`adm-avatar${warm ? " coral" : ""}`} aria-hidden="true">{name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase()}</span>;
-}
 function Meta({ rows }: { rows: [string, ReactNode][] }) {
   return <dl className="adm-modal-meta">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
 }
@@ -54,8 +51,20 @@ function timingValue(seconds: number) {
   return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
 }
 
-export function AdminBusinessesScreen(props: Props) {
+function AdminFeedback({ notice, refreshWarning, retryRefreshAction, busy, children }: Pick<Props, "notice" | "refreshWarning" | "retryRefreshAction"> & { busy: boolean; children?: ReactNode }) {
+  return <div className="admin-feedback" aria-label="Estado de la operación">
+    {notice && <p role="status">{notice}</p>}
+    {children}
+    {refreshWarning && <><p role="alert">No se pudo actualizar la información. Reintentá solo la consulta.</p>
+      <button type="button" disabled={busy} onClick={retryRefreshAction}>Reintentar consulta</button></>}
+  </div>;
+}
+
+export function AdminBusinessesScreen({ logoutPending, ...props }: Props & { logoutPending: boolean }) {
   const path = usePathname();
+  if (path === "/agentes") return <AdminAgentSimulation businesses={props.businesses} disabled={logoutPending}
+    feedback={<AdminFeedback notice={props.notice} refreshWarning={props.refreshWarning}
+      retryRefreshAction={props.retryRefreshAction} busy={logoutPending || props.refreshPending} />} />;
   return <AdminScreenContent {...props} section={path === "/solicitudes" ? "requests" : path === "/ajustes" ? "settings" : "businesses"} />;
 }
 
@@ -153,13 +162,10 @@ export function AdminScreenContent({ section, businesses, responseTiming, saveRe
       {section === "businesses" && <p>Cuentas registradas y estado operativo</p>}</div>
       {section === "requests" && registrations !== null && <span className="adm-count-pill">{registrations.length} {registrations.length === 1 ? "pendiente" : "pendientes"}</span>}
     </header>
-    <div className="admin-feedback" aria-label="Estado de la operación">
-      {notice && <p role="status">{notice}</p>}
+    <AdminFeedback {...{ notice, refreshWarning, retryRefreshAction, busy }}>
       {!opened && pending && <p role="status">Procesando…</p>}
       {!opened && failure && <p role="alert">{error || failure}</p>}
-      {refreshWarning && <><p role="alert">No se pudo actualizar la información. Reintentá solo la consulta.</p>
-        <button type="button" disabled={busy} onClick={retryRefreshAction}>Reintentar consulta</button></>}
-    </div>
+    </AdminFeedback>
 
     {section === "requests" && <section className="adm-review-sheet" aria-label="Solicitudes pendientes">
       {registrations?.length ? registrations.map(row => <div className="adm-review-row" key={row.id}>
@@ -216,7 +222,6 @@ export function AdminScreenContent({ section, businesses, responseTiming, saveRe
           <p className="adm-caption">Podés aprobar la solicitud para crear el negocio o rechazarla. Ambas decisiones requieren confirmación.</p></>}
         {business && <><Meta rows={[["Estado operativo", <Status value={business.status} operation />], ["Asistente IA", <Status value={business.agentStatus} />], ["WhatsApp", <Status value={business.whatsappStatus} />],
           ["Alta · UTC", formatCreated(business.createdAt)], ["Última actividad técnica · UTC", formatActivityTimestamp(business.lastTechnicalActivityAt)]]} />
-          <AdminAgentSimulation key={business.id} business={business} disabled={busy} />
           <div className="adm-danger-zone"><div><strong>Eliminar negocio</strong><p>Esta acción es irreversible y retira los datos activos. Se conserva la auditoría histórica.</p></div>
             <button type="button" className="danger" aria-label={`Eliminar ${business.name}`} disabled={busy} onClick={() => setConfirmation(remove(business))}><AdminIcon name="trash" />Eliminar</button></div></>}
         {view?.kind === "timing" && <form id="adm-timing-form" className="adm-timing-form" aria-busy={pending} onSubmit={saveTiming}>

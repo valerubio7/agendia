@@ -70,6 +70,9 @@ async function sampleLogout(page: Page, admin: boolean, webUrl: string) {
   await page.setViewportSize({ width: 360, height: 800 });
   await (admin ? shell.getByRole("button", { name: "Abrir navegación", exact: true }) : mobile.locator("summary")).click();
   if (admin) await expect(mobile.getByText("ADMIN", { exact: true })).toBeVisible();
+  // getBoundingClientRect includes the drawer entrance transform until it settles.
+  await mobile.getByRole("navigation").evaluate(nav =>
+    Promise.all(nav.parentElement!.getAnimations().concat(nav.closest("dialog")?.getAnimations() ?? []).map(animation => animation.finished)));
   const drawer = await readStates(mobile.getByRole("navigation"));
 
   let release!: () => void;
@@ -194,7 +197,7 @@ test("role-aware authenticated shells recover safely and expose only valid navig
   ).toHaveCount(1);
 
   const navigation = adminShell.getByRole("navigation", { name: "Navegación administrativa", exact: true });
-  await expect(navigation.getByRole("link")).toHaveText(["Inicio", "Negocios", "Ajustes"]);
+  await expect(navigation.getByRole("link")).toHaveText(["Inicio", "Negocios", "Agentes", "Ajustes"]);
   const inicioLink = navigation.getByRole("link", { name: "Inicio", exact: true });
   await expect(inicioLink).toHaveAttribute("aria-current", "page");
   await focusRing(inicioLink);
