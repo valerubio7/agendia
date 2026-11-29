@@ -8,11 +8,12 @@ type Message = { sender: "Vos" | "Agente"; text: string };
 type Thread = {
   simulationId: string | null;
   messages: Message[];
-  draft: string;
+  draft: string | null; // null is an empty composer the user has not edited since it was cleared.
   pending: "start" | "send" | null;
   failure: "start" | "send" | null;
+  unsentDraft: string | null;
 };
-const empty: Thread = { simulationId: null, messages: [], draft: "", pending: null, failure: null };
+const empty: Thread = { simulationId: null, messages: [], draft: null, pending: null, failure: null, unsentDraft: null };
 const MAX_MESSAGE_LENGTH = 4000;
 
 export function AdminAgentSimulation({ businesses, disabled, feedback }: { businesses: Business[]; disabled: boolean; feedback: ReactNode }) {
@@ -29,8 +30,9 @@ export function AdminAgentSimulation({ businesses, disabled, feedback }: { busin
   const moveFocus = useRef(false);
   const business = businesses.find(item => item.id === selected) ?? businesses[0];
   const thread = (business && threads[business.id]) ?? empty;
+  const draft = thread.draft ?? "";
   const visible = businesses.filter(item => item.name.toLocaleLowerCase("es-AR").includes(query.trim().toLocaleLowerCase("es-AR")));
-  const canSend = !disabled && !thread.pending && thread.failure !== "send" && thread.draft.length <= MAX_MESSAGE_LENGTH && !!thread.draft.trim();
+  const canSend = !disabled && !thread.pending && thread.failure !== "send" && draft.length <= MAX_MESSAGE_LENGTH && !!draft.trim();
 
   useLayoutEffect(() => {
     const current = requests.current;
@@ -46,8 +48,11 @@ export function AdminAgentSimulation({ businesses, disabled, feedback }: { busin
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [business?.id, reading, thread.messages, thread.pending, thread.failure]);
 
-  function update(id: string, change: Partial<Thread>) {
-    setThreads(previous => ({ ...previous, [id]: { ...(previous[id] ?? empty), ...change } }));
+  function update(id: string, change: Partial<Thread> | ((thread: Thread) => Partial<Thread>)) {
+    setThreads(previous => {
+      const thread = previous[id] ?? empty;
+      return { ...previous, [id]: { ...thread, ...(typeof change === "function" ? change(thread) : change) } };
+    });
   }
 
   async function run(id: string, current: Thread, reset = false) {
@@ -56,8 +61,9 @@ export function AdminAgentSimulation({ businesses, disabled, feedback }: { busin
     if (reset) requests.current.get(id)?.abort();
     requests.current.set(id, controller);
     let stage: NonNullable<Thread["pending"]> = current.simulationId ? "send" : "start";
-    const messages: Message[] = reset ? empty.messages : [...current.messages, { sender: "Vos", text: current.draft }];
-    update(id, { ...(reset ? empty : { messages, draft: "" }), pending: stage, failure: null });
+    const sentDraft = current.draft ?? "";
+    const messages: Message[] = reset ? empty.messages : [...current.messages, { sender: "Vos", text: sentDraft }];
+    update(id, { ...(reset ? empty : { messages, draft: null }), pending: stage, failure: null, unsentDraft: null });
     try {
       let simulationId = current.simulationId;
       if (!simulationId) {
@@ -70,15 +76,18 @@ export function AdminAgentSimulation({ businesses, disabled, feedback }: { busin
       } else {
         stage = "send";
         update(id, { pending: stage });
-        const { text } = await api.sendSimulationMessage(id, simulationId, current.draft, signal);
+        const { text } = await api.sendSimulationMessage(id, simulationId, sentDraft, signal);
         if (signal.aborted) return;
         if (text !== null && typeof text !== "string") throw new TypeError("Invalid simulation reply");
         update(id, text === null ? { simulationId } : { simulationId, messages: [...messages, { sender: "Agente", text }] });
       }
     } catch {
       // Only a failed start is safe to retry: no message was sent.
-      if (!signal.aborted) update(id, { simulationId: null, failure: stage,
-        ...(!reset && stage === "start" ? { messages: current.messages, draft: current.draft } : {}) });
+      if (!signal.aborted) update(id, latest => ({ simulationId: null, failure: stage,
+        ...(!reset && stage === "start" ? {
+          messages: current.messages, draft: latest.draft ?? sentDraft,
+          unsentDraft: latest.draft === null ? null : sentDraft,
+        } : {}) }));
     } finally {
       if (!signal.aborted) {
         requests.current.delete(id);
@@ -132,10 +141,11 @@ export function AdminAgentSimulation({ businesses, disabled, feedback }: { busin
           {!thread.messages.length && !thread.pending && !thread.failure && <p className="adm-thread-status">Escribí el primer mensaje para {business.name}.</p>}
           <p className="adm-thread-status" role="status">{thread.pending === "start" ? "Iniciando conversación…" : thread.pending === "send" ? "Esperando respuesta…" : ""}</p>
           {thread.failure && <p role="alert">{thread.failure === "start" ? "No se pudo iniciar la simulación. Volvé a intentar." : "No se pudo confirmar el envío. Iniciá una nueva conversación."}</p>}
+          {thread.unsentDraft !== null && <p className="adm-thread-status" style={{ whiteSpace: "pre-wrap" }}>Mensaje no enviado: {thread.unsentDraft}</p>}
         </div>
         <form className="adm-thread-compose" aria-busy={!!thread.pending} onSubmit={send}>
           <textarea ref={composer} rows={2} maxLength={MAX_MESSAGE_LENGTH} aria-label="Mensaje" aria-describedby="adm-thread-limit"
-            placeholder="Escribí un mensaje…" readOnly={disabled || !!thread.pending || thread.failure === "send"} value={thread.draft}
+            placeholder="Escribí un mensaje…" readOnly={disabled || thread.failure === "send"} value={draft}
             onChange={event => update(business.id, { draft: event.target.value })} onKeyDown={event => {
               if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
               event.preventDefault();

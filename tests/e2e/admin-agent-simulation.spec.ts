@@ -117,7 +117,9 @@ test("Agentes scopes drafts, API sessions and late replies to the selected busin
   await expect(composer).toBeEditable();
   const afterNull = ["Vos Hola turnos", "Agente ¿En qué te ayudo?", `Vos ${atLimit.trim()}`];
   await expect(messages).toHaveText(afterNull);
+  await expect(main.getByRole("status")).toBeEmpty();
 
+  const nextDraft = "  Próxima consulta  ";
   const beforeReply = [...afterNull, "Vos Respuesta demorada"];
   try {
     await composer.fill("Respuesta demorada");
@@ -127,14 +129,22 @@ test("Agentes scopes drafts, API sessions and late replies to the selected busin
     await expect(messages).toHaveText(beforeReply);
     await expect(messages.last()).toBeVisible();
     await expect(composer).toHaveValue("");
+    await expect(composer).toBeEditable();
+    await composer.fill(nextDraft);
     await expect(send).toBeDisabled();
+    await composer.press("Enter");
+    await composer.evaluate((element: HTMLTextAreaElement) => element.form!.requestSubmit());
+    await expect(composer).toHaveValue(nextDraft);
+    await expect(messages).toHaveText(beforeReply);
+    expect(calls).toHaveLength(4);
     await second.click();
     await expect(messages).toHaveCount(0);
     await expect(composer).toHaveValue("");
     await composer.fill("Hola Casa Oliva");
     await first.click();
     await expect(messages).toHaveText(beforeReply);
-    await expect(composer).toHaveValue("");
+    await expect(composer).toHaveValue(nextDraft);
+    await expect(send).toBeDisabled();
     await second.click();
     await expect(composer).toHaveValue("Hola Casa Oliva");
     await send.click();
@@ -146,7 +156,9 @@ test("Agentes scopes drafts, API sessions and late replies to the selected busin
   await first.click();
   const afterReply = [...beforeReply, "Agente Respuesta de Negocio"];
   await expect(messages).toHaveText(afterReply);
-  await expect(composer).toHaveValue("");
+  await expect(composer).toHaveValue(nextDraft);
+  await expect(send).toBeEnabled();
+  expect(calls).toHaveLength(6);
   try {
     await composer.fill("Respuesta descartada");
     await send.click();
@@ -157,6 +169,7 @@ test("Agentes scopes drafts, API sessions and late replies to the selected busin
     await expect(composer).toHaveValue("");
     await expect(composer).toBeFocused();
   } finally { stale.resolve(); }
+  await expect(main.getByRole("status")).toBeEmpty();
   await expect(composer).toBeEditable();
   await composer.fill("Después de reiniciar");
   await composer.press("Enter");
@@ -219,14 +232,18 @@ test("mobile opens the inbox first, restores focus and reports failures without 
   await createBusinessInAdminUi(page, tenant);
   await page.setViewportSize({ width: 390, height: 844 });
   let starts = 0;
-  let turns = 0;
+  const turns: string[] = [];
   const starting = Promise.withResolvers<void>();
+  const retrying = Promise.withResolvers<void>();
+  const sending = Promise.withResolvers<void>();
   await page.route(simulations, async route => {
     if (route.request().url().endsWith("/messages")) {
-      const fail = ++turns === 1;
+      turns.push(route.request().postDataJSON().text);
+      const fail = turns.length === 1;
+      if (fail) await sending.promise;
       await route.fulfill(fail ? { status: 500, json: { message: "internal fixture message" } } : { json: { text: "Un gusto, ¿para cuándo?" } });
-    } else if (++starts === 1) {
-      await starting.promise;
+    } else if (++starts <= 2) {
+      await (starts === 1 ? starting.promise : retrying.promise);
       await route.fulfill({ status: 500, json: { message: "internal fixture message" } });
     } else await route.fulfill({ status: 201, json: { simulationId: `chat-${starts}` } });
   });
@@ -255,7 +272,7 @@ test("mobile opens the inbox first, restores focus and reports failures without 
     await send.click();
     await expect.poll(() => starts).toBe(1);
     await expect(main.getByRole("status")).toHaveText("Iniciando conversación…");
-    expect(turns).toBe(0);
+    expect(turns).toEqual([]);
     await expect.soft(messages).toHaveText(["Vos Hola"]);
     await expect.soft(messages.first()).toBeVisible();
     await expect.soft(composer).toHaveValue("");
@@ -264,27 +281,59 @@ test("mobile opens the inbox first, restores focus and reports failures without 
   await expect(composer).toHaveValue("Hola");
   await expect(messages).toHaveCount(0);
   expect(starts).toBe(1);
-  expect(turns).toBe(0);
-  await send.click();
-  await expect(alert).toHaveText("No se pudo confirmar el envío. Iniciá una nueva conversación.");
-  await expect(send).toBeDisabled();
-  await expect.soft(messages).toHaveText(["Vos Hola"]);
-  await expect.soft(messages.first()).toBeVisible();
-  await expect.soft(composer).toHaveValue("");
-  await composer.press("Enter");
+  expect(turns).toEqual([]);
+  const nextDraft = "Otra consulta";
+  try {
+    await send.click();
+    await expect.poll(() => starts).toBe(2);
+    await expect(main.getByRole("status")).toHaveText("Iniciando conversación…");
+    await expect(composer).toBeEditable();
+    await composer.fill(nextDraft);
+    await expect(send).toBeDisabled();
+    await composer.press("Enter");
+    await composer.evaluate((element: HTMLTextAreaElement) => element.form!.requestSubmit());
+    await expect(composer).toHaveValue(nextDraft);
+    await expect(messages).toHaveText(["Vos Hola"]);
+    expect(starts).toBe(2);
+    expect(turns).toEqual([]);
+  } finally { retrying.resolve(); }
+  await expect(alert).toHaveText("No se pudo iniciar la simulación. Volvé a intentar.");
+  await expect(composer).toHaveValue(nextDraft);
+  await expect(messages).toHaveCount(0);
+  await expect(main.getByText("Mensaje no enviado: Hola", { exact: true })).toBeVisible();
+  await expect(send).toBeEnabled();
   expect(starts).toBe(2);
-  expect(turns).toBe(1);
+  expect(turns).toEqual([]);
+  try {
+    await send.click();
+    await expect(main.getByRole("status")).toHaveText("Esperando respuesta…");
+    await expect.poll(() => turns).toEqual([nextDraft]);
+    await expect(composer).toHaveValue("");
+    await composer.fill("Borrador sin envío");
+  } finally { sending.resolve(); }
+  await expect(alert).toHaveText("No se pudo confirmar el envío. Iniciá una nueva conversación.");
+  await expect(main.getByText("Mensaje no enviado: Hola", { exact: true })).toHaveCount(0);
+  await expect(send).toBeDisabled();
+  await expect.soft(messages).toHaveText([`Vos ${nextDraft}`]);
+  await expect.soft(messages.first()).toBeVisible();
+  await expect.soft(composer).toHaveValue("Borrador sin envío");
+  await composer.press("Enter");
+  await composer.evaluate((element: HTMLTextAreaElement) => element.form!.requestSubmit());
+  await expect(messages).toHaveText([`Vos ${nextDraft}`]);
+  expect(starts).toBe(3);
+  expect(turns).toEqual([nextDraft]);
   await reset.click();
+  await expect(main.getByRole("status")).toBeEmpty();
   await expect(composer).toBeEditable();
   await expect(composer).toHaveValue("");
   await expect(messages).toHaveCount(0);
   await expect(alert).toHaveCount(0);
-  expect(starts).toBe(3);
-  expect(turns).toBe(1);
+  expect(starts).toBe(4);
+  expect(turns).toEqual([nextDraft]);
   await composer.fill("¿Hay turnos?");
   await send.click();
   await expect(messages).toHaveText(["Vos ¿Hay turnos?", "Agente Un gusto, ¿para cuándo?"]);
-  expect(turns).toBe(2);
+  expect(turns).toEqual([nextDraft, "¿Hay turnos?"]);
   await composer.blur();
   await page.screenshot({ path: testInfo.outputPath("agentes-mobile-thread.png") });
 });
