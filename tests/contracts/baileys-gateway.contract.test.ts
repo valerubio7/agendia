@@ -169,16 +169,14 @@ describe("inbound voice at the socket boundary", () => {
       ]) {
         await fake.socket.emit("messages.upsert", { type: "notify", messages: [message] });
       }
-      await fake.socket.emit("messages.upsert", { type: "append", messages: [note("history")] });
-      await fake.socket.emit("messages.upsert", { messages: [note("no-type")] });
+      await fake.socket.emit("messages.upsert", { type: "append", messages: [note("audio-file-history", {}, { ...voice, ptt: false })] });
       expect(events.map(event => [event.providerMessageId, event.kind, typeof event.loadVoice])).toEqual([
         ["live", "audio", "function"],
         ["lid", "audio", "function"],
         ["own", "audio", "undefined"],
         ["group", "audio", "undefined"],
         ["audio-file", "audio", "undefined"],
-        ["history", "audio", "undefined"],
-        ["no-type", "audio", "undefined"],
+        ["audio-file-history", "audio", "undefined"],
       ]);
       expect(events[0]?.text).toBeNull();
       expect(fetchVoice).not.toHaveBeenCalled();
@@ -193,6 +191,19 @@ describe("inbound voice at the socket boundary", () => {
     } finally {
       fetchVoice.mockRestore();
     }
+  });
+
+  test("history PTT cannot consume the receipt for a later notify of the same note", async () => {
+    const fake = fakeGateway([]);
+    const events: NormalizedInboundEvent[] = [];
+    await fake.gateway.connect("connection-a", () => undefined, event => events.push(event));
+    const message = note("same-id");
+    await fake.socket.emit("messages.upsert", { type: "append", messages: [message] });
+    await fake.socket.emit("messages.upsert", { messages: [message] });
+    await fake.socket.emit("messages.upsert", { type: "notify", messages: [message] });
+    expect(events.map(event => [event.providerMessageId, typeof event.loadVoice])).toEqual([
+      ["same-id", "function"],
+    ]);
   });
 
   test("stops reading on the byte cap even when the advertised length is small", async () => {

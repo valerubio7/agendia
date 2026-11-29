@@ -76,9 +76,11 @@ export class PostgresInboundHandler {
     if (!route) return { outcome: "unknown_session" };
     const loadVoice = event.kind === "audio" && event.chatType === "individual" && !event.fromMe
       ? event.loadVoice : undefined;
+    const lease = ownership ? { sessionPublicId: event.sessionPublicId, ownership } : undefined;
+    if (loadVoice && !lease) return { outcome: "unknown_session" };
     let outcome: InboundOutcome = loadVoice ? "accepted" : classifyInbound(event);
     if (
-      outcome === "accepted" &&
+      !loadVoice && outcome === "accepted" &&
       (route.business_status !== "active" || !route.agent_active)
     )
       outcome = "automation_inactive";
@@ -88,7 +90,6 @@ export class PostgresInboundHandler {
       role: "internal_worker",
       requestId: `inbound:${event.providerMessageId}`,
     });
-    const voiceSession = { sessionPublicId: event.sessionPublicId, ...(ownership ? { ownership } : {}) };
     try {
       const stored = await this.pools.manager.run(context, async (r) => {
         const result = await r.ingestInbound({
@@ -100,15 +101,15 @@ export class PostgresInboundHandler {
           receivedAt: new Date(event.receivedAt),
           classification: outcome,
           ...(outcome === "accepted" && event.senderEvidence ? { senderEvidence: event.senderEvidence } : {}),
-          ...(outcome === "accepted" && loadVoice ? { voice: voiceSession } : {}),
+          ...(lease ? (loadVoice ? { voice: true, lease } : { lease }) : {}),
         });
         // A stale socket must not consume the receipt before the current one sees it.
         if (result?.outcome) throw new VoiceAdmissionRejected(result.outcome);
         return result;
       });
       if (!stored) return { outcome: "duplicate" };
-      if (loadVoice && stored.messageId) {
-        const source = { ...voiceSession, messageId: stored.messageId, connectionId: route.connection_id };
+      if (loadVoice && lease && stored.messageId) {
+        const source = { ...lease, messageId: stored.messageId, connectionId: route.connection_id };
         let text: string | null = null;
         if (this.transcribe) {
           const bytes = await Promise.resolve().then(loadVoice).catch(() => null);

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { createRuntimePools } from "@agendia/db";
+import { createRuntimePools, tenantContext } from "@agendia/db";
 import type { AiProvider, ToolConversationProvider } from "@agendia/domain";
 import { PostgresInboundHandler, type InboundWhatsAppEvent } from "../../apps/whatsapp-manager/src/inbound.ts";
 import { PostgresWhatsAppManager } from "../../apps/whatsapp-manager/src/connection.ts";
@@ -122,6 +122,67 @@ test("pending voice is not paid twice or used after newer text, manual reply or 
     expect((await h.messages()).map(m => m.raw_text)).toEqual(interruption === "inactive" ? [""] : ["", "Mensaje posterior"]);
     expect(await h.jobs()).toHaveLength(interruption === "newer" ? 1 : 0);
   }
+});
+
+test("unowned PTT has no receipt and a current lease can process the same ID", async () => {
+  const h = await setup();
+  let loads = 0, transcriptions = 0;
+  const handler = new PostgresInboundHandler(pools, async () => { transcriptions++; return transcript; });
+  const voice = h.event({ loadVoice: async () => { loads++; return bytes; } });
+  expect(await handler.handle(voice)).toEqual({ outcome: "unknown_session" });
+  expect([loads, transcriptions]).toEqual([0, 0]);
+  expect(await h.messages()).toEqual([]);
+  expect(await h.jobs()).toHaveLength(0);
+  expect(await handler.handle(voice, h.ownership)).toEqual({ outcome: "accepted", sequence: 1 });
+  expect([loads, transcriptions]).toEqual([1, 1]);
+});
+
+test("a stale lease cannot claim an inactive voice event before the current socket sees it", async () => {
+  const h = await setup(false);
+  let loads = 0;
+  const handler = new PostgresInboundHandler(pools, async () => transcript);
+  const voice = h.event({ loadVoice: async () => { loads++; return bytes; } });
+  expect(await handler.handle(voice, randomUUID())).toEqual({ outcome: "unknown_session" });
+  expect(loads).toBe(0);
+  expect(await h.messages()).toEqual([]);
+  expect(await h.jobs()).toHaveLength(0);
+  await db.sql`update agent_configs set active=true where business_id=${h.business}`;
+  expect(await handler.handle(voice, h.ownership)).toEqual({ outcome: "accepted", sequence: 1 });
+  expect(loads).toBe(1);
+});
+
+test.each([[false], [true]])("lease changes fence same-second voice behind customer/manual text (fromMe=%s)", async (fromMe) => {
+  const h = await setup();
+  const handler = new PostgresInboundHandler(pools, async () => transcript);
+  const time = Math.floor(Date.now() / 1000) * 1000;
+  const text = h.event({ kind: "text", text: "Consulta anterior", receivedAt: time, fromMe });
+  expect(await handler.handle(text, h.ownership)).toEqual({ outcome: fromMe ? "accepted_business" : "accepted", sequence: 1 });
+
+  const ownership = randomUUID();
+  const context = tenantContext({ businessId: h.business, actorId: "voice-restart", role: "internal_worker", requestId: "voice-restart" });
+  await pools.manager.run(context, r => r.takeOverWhatsApp(h.connection, "voice-restart", ownership, new Date()));
+  let loads = 0;
+  const loadVoice = async () => { loads++; return bytes; };
+  const lateVoice = h.event({ receivedAt: time, loadVoice });
+  expect(await handler.handle(lateVoice, ownership)).toEqual({ outcome: "voice_superseded" });
+  expect(await handler.handle(lateVoice, ownership)).toEqual({ outcome: "voice_superseded" });
+  expect(loads).toBe(0);
+  expect(await h.messages()).toEqual([{
+    provider_message_id: text.providerMessageId, sequence: 1, direction: fromMe ? "outbound" : "inbound", raw_text: text.text,
+  }]);
+  expect(await h.jobs()).toHaveLength(fromMe ? 0 : 1);
+
+  const freshText = h.event({ kind: "text", text: "Consulta nueva", receivedAt: time });
+  expect(await handler.handle(freshText, ownership)).toEqual({ outcome: "accepted", sequence: 2 });
+  for (const sequence of [3, 4]) {
+    const freshVoice = h.event({ receivedAt: freshText.receivedAt, loadVoice });
+    expect(await handler.handle(freshVoice, ownership)).toEqual({ outcome: "accepted", sequence });
+  }
+  expect(loads).toBe(2);
+  expect((await h.messages()).map(message => [message.sequence, message.raw_text])).toEqual([
+    [1, text.text], [2, freshText.text], [3, transcript], [4, transcript],
+  ]);
+  expect(await h.jobs()).toHaveLength(fromMe ? 3 : 4);
 });
 
 test("a paid transcript is discarded if the source becomes ineligible before it returns", async () => {

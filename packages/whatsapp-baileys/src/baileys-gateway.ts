@@ -323,8 +323,10 @@ export class BaileysGateway {
           const event = normalizeBaileysMessage(sessionPublicId, raw, type === "notify");
           if (!event) continue;
           const audio = raw.message?.audioMessage;
-          if (type === "notify" && event.kind === "audio" && event.chatType === "individual" &&
+          if (event.kind === "audio" && event.chatType === "individual" &&
               !event.fromMe && audio?.ptt === true) {
+            // History must not claim the provider ID ahead of the live note.
+            if (type !== "notify") continue;
             event.loadVoice = () => loadVoice(audio);
           }
           const jid = event.remoteJid;

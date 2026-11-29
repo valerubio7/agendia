@@ -17,19 +17,18 @@ export async function routeSession(db: Db, session: string) {
     )[0] ?? null
   );
 }
-type VoiceSession = { sessionPublicId: string; ownership?: string };
-type VoiceSource = VoiceSession & { connectionId: string; messageId: string; recover?: boolean };
+type InboundLease = { sessionPublicId: string; ownership: string };
+type VoiceSource = InboundLease & { connectionId: string; messageId: string; recover?: boolean };
 
-async function lockVoiceConnection(db: Db, repo: PostgresRepositories, connectionId: string, voice: VoiceSession):
-  Promise<{ outcome: "unknown_session" | "automation_inactive" } | { ownership: string | null }> {
-  const [connection] = await db<{ ownership_token: string | null }[]>`select ownership_token from whatsapp_connections
-      where id=${connectionId} and session_public_id=${voice.sessionPublicId} and state='CONNECTED'
-      and (${voice.ownership ?? null}::uuid is null or ownership_token=${voice.ownership ?? null}) for no key update`;
+async function lockVoiceConnection(db: Db, repo: PostgresRepositories, connectionId: string, lease: InboundLease) {
+  const [connection] = await db`select id from whatsapp_connections
+      where id=${connectionId} and session_public_id=${lease.sessionPublicId} and state='CONNECTED'
+        and ownership_token=${lease.ownership} for no key update`;
   if (!connection) return { outcome: "unknown_session" } as const;
-  const route = await repo.routeSession(voice.sessionPublicId);
+  const route = await repo.routeSession(lease.sessionPublicId);
   if (route?.connection_id !== connectionId) return { outcome: "unknown_session" } as const;
   if (route.business_status !== "active" || !route.agent_active) return { outcome: "automation_inactive" } as const;
-  return { ownership: connection.ownership_token };
+  return null;
 }
 
 function enqueueAi(db: Db, businessId: string, providerId: string, messageId: string, due: Date) {
@@ -45,8 +44,7 @@ export async function ingestInbound(db: Db, repo: PostgresRepositories, input: {
   receivedAt: Date;
   classification: string;
   senderEvidence?: SenderEvidence;
-  voice?: VoiceSession;
-}) {
+} & ({ voice: true; lease: InboundLease } | { voice?: false; lease?: InboundLease })) {
   const seen = await db`insert into inbox_events(business_id,source,stable_key) values(${input.businessId},'baileys',${input.providerId}) on conflict do nothing returning id`;
   if (!seen.length) return null;
   const senderPhone = input.classification === "accepted" && input.senderEvidence
@@ -70,18 +68,20 @@ export async function ingestInbound(db: Db, repo: PostgresRepositories, input: {
     const persisted = await db`select id from messages where business_id=${input.businessId} and connection_id=${input.connectionId} and provider_message_id=${input.providerId} and direction='outbound'`;
     if (echo.length || persisted.length) return { duplicate: false, generatedEcho: true };
   }
-  let voiceOwnership: string | null = null;
+  const ownership = input.lease?.ownership ?? null;
   if (input.voice) {
-    const connection = await lockVoiceConnection(db, repo, input.connectionId, input.voice);
-    if ("outcome" in connection) return connection;
-    voiceOwnership = connection.ownership;
-    // Provider timestamps can arrive out of order, especially across sockets.
-    // An automated outbound acknowledgement is not a newer customer/manual event.
-    const [newer] = await db`select id from messages m where m.conversation_id=${conversation.id}
-      and m.received_at>${input.receivedAt} and (m.direction='inbound' or not exists (
-        select 1 from outbound_commands o where o.conversation_id=m.conversation_id
-        and (o.provider_message_id=m.provider_message_id or o.outbound_id::text=m.provider_message_id))) limit 1`;
-    if (newer) return { outcome: "voice_superseded" } as const;
+    const rejected = await lockVoiceConnection(db, repo, input.connectionId, input.lease);
+    if (rejected) return rejected;
+    // Only the same socket can resolve a provider-second tie by delivery order.
+    // Automated outbound acknowledgements are not customer/manual events.
+    const [latest] = await db<{ superseded: boolean }[]>`select
+      m.received_at>${input.receivedAt} or m.ingress_ownership_token is distinct from ${ownership}::uuid as superseded
+      from messages m where m.conversation_id=${conversation.id}
+        and m.received_at>=${input.receivedAt} and (m.direction='inbound' or not exists (
+          select 1 from outbound_commands o where o.conversation_id=m.conversation_id
+          and (o.provider_message_id=m.provider_message_id or o.outbound_id::text=m.provider_message_id)))
+      order by m.received_at desc,m.sequence desc limit 1`;
+    if (latest?.superseded) return { outcome: "voice_superseded" } as const;
   }
   const sequence = Number(
     (
@@ -91,7 +91,7 @@ export async function ingestInbound(db: Db, repo: PostgresRepositories, input: {
     )[0]!.sequence,
   );
   if (businessText) {
-    await db`insert into messages(business_id,conversation_id,connection_id,provider_message_id,sequence,direction,raw_text,received_at,processing_state) values(${input.businessId},${conversation.id},${input.connectionId},${input.providerId},${sequence},'outbound',${input.text!},${input.receivedAt},'sent')`;
+    await db`insert into messages(business_id,conversation_id,connection_id,provider_message_id,sequence,direction,raw_text,received_at,processing_state,ingress_ownership_token) values(${input.businessId},${conversation.id},${input.connectionId},${input.providerId},${sequence},'outbound',${input.text!},${input.receivedAt},'sent',${ownership})`;
     await db`update conversations set latest_inbound_id=null,reply_due_at=null,last_reply_at=${conversation.accepted_at},last_exchange_at=${conversation.accepted_at} where id=${conversation.id}`;
     await db`update messages set processing_state='superseded' where conversation_id=${conversation.id} and direction='inbound' and processing_state in ('pending','generated') and not exists(select 1 from outbound_commands o where o.source_message_id=messages.id and o.state in ('sending','sent','delivery_unknown'))`;
     await db`update outbound_commands set state='failed',failure_code='manual_reply',updated_at=now() where conversation_id=${conversation.id} and state='generated'`;
@@ -101,7 +101,7 @@ export async function ingestInbound(db: Db, repo: PostgresRepositories, input: {
   const message = (
     await db<
       { id: string }[]
-    >`insert into messages(business_id,conversation_id,connection_id,provider_message_id,sequence,direction,raw_text,received_at,voice_status,voice_ownership_token) values(${input.businessId},${conversation.id},${input.connectionId},${input.providerId},${sequence},'inbound',${input.voice ? "" : input.text!},${input.receivedAt},${input.voice ? "pending" : null},${voiceOwnership}) returning id`
+    >`insert into messages(business_id,conversation_id,connection_id,provider_message_id,sequence,direction,raw_text,received_at,voice_status,ingress_ownership_token) values(${input.businessId},${conversation.id},${input.connectionId},${input.providerId},${sequence},'inbound',${input.voice ? "" : input.text!},${input.receivedAt},${input.voice ? "pending" : null},${ownership}) returning id`
   )[0]!;
   if (senderPhone) await db`insert into whatsapp_received_senders(business_id,message_id,connection_id,phone)
       values(${input.businessId},${message.id},${input.connectionId},${senderPhone})`;
@@ -118,31 +118,31 @@ export async function ingestInbound(db: Db, repo: PostgresRepositories, input: {
 export function abandonedVoice(db: Db, connectionId: string, ownership: string) {
   return db<{ id: string }[]>`select m.id from messages m join conversations c on c.latest_inbound_id=m.id
     where m.connection_id=${connectionId} and m.processing_state='pending' and m.voice_status='pending'
-      and m.voice_ownership_token is distinct from ${ownership}::uuid`;
+      and m.ingress_ownership_token <> ${ownership}`;
 }
 
 export async function finishVoice(db: Db, repo: PostgresRepositories, source: VoiceSource, text?: string | null) {
   await db`select c.id from conversations c join messages m on m.conversation_id=c.id where m.id=${source.messageId} for update of c`;
   const [message] = await db<{
     conversation_id: string; business_id: string; provider_message_id: string;
-    reply_due_at: Date; voice_ownership_token: string | null;
-  }[]>`select m.conversation_id,m.business_id,m.provider_message_id,c.reply_due_at,m.voice_ownership_token
+    reply_due_at: Date; ingress_ownership_token: string;
+  }[]>`select m.conversation_id,m.business_id,m.provider_message_id,c.reply_due_at,m.ingress_ownership_token
     from messages m join conversations c on c.latest_inbound_id=m.id
     where m.id=${source.messageId} and m.connection_id=${source.connectionId}
       and m.processing_state='pending' and m.voice_status='pending'`;
   if (!message) return "voice_superseded";
-  const connection = await lockVoiceConnection(db, repo, source.connectionId, source);
-  if ("outcome" in connection) {
-    if (connection.outcome === "automation_inactive") {
+  const rejected = await lockVoiceConnection(db, repo, source.connectionId, source);
+  if (rejected) {
+    if (rejected.outcome === "automation_inactive") {
       await db`update messages set processing_state='superseded' where id=${source.messageId}`;
       await db`update conversations set latest_inbound_id=null,reply_due_at=null where id=${message.conversation_id}`;
     }
-    return connection.outcome;
+    return rejected.outcome;
   }
-  const ownsReservation = message.voice_ownership_token === connection.ownership;
+  const ownsReservation = message.ingress_ownership_token === source.ownership;
   if (source.recover ? ownsReservation : !ownsReservation) return "voice_superseded";
   if (text === undefined) return "accepted"; // Recheck between media retrieval and paid transcription.
-  await db`update messages set raw_text=${text ?? ""},voice_status=${text ? null : "unheard"},voice_ownership_token=null where id=${source.messageId}`;
+  await db`update messages set raw_text=${text ?? ""},voice_status=${text ? null : "unheard"} where id=${source.messageId}`;
   await enqueueAi(db, message.business_id, message.provider_message_id, source.messageId, message.reply_due_at);
   return "accepted";
 }
