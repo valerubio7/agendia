@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import { createCipheriv, createHmac, hkdfSync } from "node:crypto";
 import managerPackage from "../../apps/whatsapp-manager/package.json";
 import {
   InMemoryWhatsAppConnections,
@@ -11,6 +12,7 @@ import {
   BaileysAuthStateAdapter,
   BaileysGateway,
   type DefaultSocketDependencies,
+  type NormalizedInboundEvent,
   type SocketFactory,
 } from "@agendia/whatsapp-baileys";
 import { createWhatsAppLifecycleLogger } from "../../apps/whatsapp-manager/src/index.ts";
@@ -130,6 +132,138 @@ describe("received address evidence at the actual socket boundary", () => {
     }] });
     expect(events[0]?.senderEvidence).toBeDefined();
     expect(events[1]?.senderEvidence).toBeUndefined();
+  });
+});
+
+describe("inbound voice at the socket boundary", () => {
+  const voice = {
+    ptt: true,
+    url: "https://mmg.whatsapp.net/test-voice",
+    mediaKey: Buffer.alloc(32, 7),
+  };
+  const chat = "54911@s.whatsapp.net";
+  const note = (id: string, key = {}, audioMessage = voice) => ({
+    key: { id, remoteJid: chat, ...key },
+    message: { audioMessage },
+  });
+
+  test("only individual incoming notify PTT exposes a loader, with no fetch before use", async () => {
+    const bytes = Buffer.from("voice fixture");
+    const keys = Buffer.from(hkdfSync("sha256", voice.mediaKey, "", "WhatsApp Audio Keys", 112));
+    const iv = keys.subarray(0, 16);
+    const cipher = createCipheriv("aes-256-cbc", keys.subarray(16, 48), iv);
+    const encrypted = Buffer.concat([cipher.update(bytes), cipher.final()]);
+    const mac = createHmac("sha256", keys.subarray(48, 80)).update(iv).update(encrypted).digest().subarray(0, 10);
+    const fetchVoice = spyOn(globalThis, "fetch").mockResolvedValue(new Response(Buffer.concat([encrypted, mac])));
+    try {
+      const fake = fakeGateway([]);
+      const events: NormalizedInboundEvent[] = [];
+      await fake.gateway.connect("connection-a", () => undefined, event => events.push(event));
+      for (const message of [
+        note("live"),
+        note("lid", { remoteJid: "123456789@lid" }),
+        note("own", { fromMe: true }),
+        note("group", { remoteJid: "123@g.us" }),
+        note("audio-file", {}, { ...voice, ptt: false }),
+        { ...note("stub"), messageStubType: 2 },
+      ]) {
+        await fake.socket.emit("messages.upsert", { type: "notify", messages: [message] });
+      }
+      await fake.socket.emit("messages.upsert", { type: "append", messages: [note("history")] });
+      await fake.socket.emit("messages.upsert", { messages: [note("no-type")] });
+      expect(events.map(event => [event.providerMessageId, event.kind, typeof event.loadVoice])).toEqual([
+        ["live", "audio", "function"],
+        ["lid", "audio", "function"],
+        ["own", "audio", "undefined"],
+        ["group", "audio", "undefined"],
+        ["audio-file", "audio", "undefined"],
+        ["history", "audio", "undefined"],
+        ["no-type", "audio", "undefined"],
+      ]);
+      expect(events[0]?.text).toBeNull();
+      expect(fetchVoice).not.toHaveBeenCalled();
+      const loaded = await events[0]!.loadVoice!();
+      expect(loaded).toBeInstanceOf(Uint8Array);
+      expect([...loaded]).toEqual([...bytes]);
+      expect(fetchVoice).toHaveBeenCalledTimes(1);
+      expect(fetchVoice).toHaveBeenCalledWith(new URL(voice.url), {
+        headers: { Origin: "https://web.whatsapp.com" },
+        redirect: "error", signal: expect.any(AbortSignal),
+      });
+    } finally {
+      fetchVoice.mockRestore();
+    }
+  });
+
+  test("stops reading on the byte cap even when the advertised length is small", async () => {
+    let chunks = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(stream) {
+        chunks += 1;
+        stream.enqueue(new Uint8Array(6 * 1024 * 1024));
+        if (chunks === 3) stream.close();
+      },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 });
+    const fetchVoice = spyOn(globalThis, "fetch").mockResolvedValue(new Response(body));
+    try {
+      const fake = fakeGateway([]);
+      const events: NormalizedInboundEvent[] = [];
+      await fake.gateway.connect("connection-a", () => undefined, event => events.push(event));
+      const oversized = { ...voice, fileLength: 1 };
+      await fake.socket.emit("messages.upsert", {
+        type: "notify", messages: [note("oversized", {}, oversized)],
+      });
+      await expect(events[0]!.loadVoice!()).rejects.toThrow("WhatsApp voice download failed");
+      expect(chunks).toBe(2);
+      expect(cancelled).toBe(true);
+    } finally {
+      fetchVoice.mockRestore();
+    }
+  });
+
+  test("rejects unreadable media and never fetches a non-WhatsApp address", async () => {
+    const fetchVoice = spyOn(globalThis, "fetch").mockResolvedValue(new Response(new Uint8Array(26)));
+    try {
+      const fake = fakeGateway([]);
+      const events: NormalizedInboundEvent[] = [];
+      await fake.gateway.connect("connection-a", () => undefined, event => events.push(event));
+      await fake.socket.emit("messages.upsert", {
+        type: "notify", messages: [note("untrusted", {}, { ...voice, url: "https://cdn.example.test/voice" }), note("corrupt")],
+      });
+      await expect(events[0]!.loadVoice!()).rejects.toThrow("WhatsApp voice download failed");
+      expect(fetchVoice).not.toHaveBeenCalled();
+      await expect(events[1]!.loadVoice!()).rejects.toThrow("WhatsApp voice download failed");
+      expect(fetchVoice).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchVoice.mockRestore();
+    }
+  });
+
+  test("overlapping upserts preserve whole-batch order per chat without blocking other chats", async () => {
+    const fake = fakeGateway([]);
+    const hold = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    await fake.gateway.connect("connection-a", () => undefined, async event => {
+      seen.push(event.providerMessageId);
+      if (event.providerMessageId === "voice") await hold.promise;
+    });
+    const text = (id: string, remoteJid = chat) => ({
+      key: { id, remoteJid }, message: { conversation: id },
+    });
+    const first = fake.socket.emit("messages.upsert", {
+      type: "notify", messages: [note("voice"), text("same-batch"), text("other-chat", "123@lid")],
+    });
+    const second = fake.socket.emit("messages.upsert", {
+      type: "notify", messages: [text("later-upsert")],
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const whileBlocked = [...seen];
+    hold.resolve();
+    await Promise.all([first, second]);
+    expect(whileBlocked).toEqual(["voice", "other-chat"]);
+    expect(seen).toEqual(["voice", "other-chat", "same-batch", "later-upsert"]);
   });
 });
 
