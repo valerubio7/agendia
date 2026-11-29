@@ -182,6 +182,7 @@ async function loadVoice(audio: proto.Message.IAudioMessage): Promise<Uint8Array
     const ciphertext = encrypted.subarray(0, size - voiceMacBytes);
     const tag = encrypted.subarray(size - voiceMacBytes, size);
     const { iv, cipherKey, macKey } = await getMediaKeys(audio.mediaKey, "audio");
+    if (!macKey) throw failed;
     const expectedTag = createHmac("sha256", macKey).update(iv).update(ciphertext).digest().subarray(0, voiceMacBytes);
     if (!timingSafeEqual(tag, expectedTag)) throw failed;
     const decipher = createDecipheriv("aes-256-cbc", cipherKey, iv);

@@ -39,9 +39,10 @@ export class PostgresWhatsAppManager {
     private readonly ownerId: string,
     private readonly gatewayFor: (businessId: string) => WhatsAppGateway,
     private readonly heartbeatMs = 15_000,
-    private readonly onInbound: (event: InboundWhatsAppEvent) => unknown = () =>
+    private readonly onInbound: (event: InboundWhatsAppEvent, ownership: string) => unknown = () =>
       undefined,
     private readonly linkCodeKey: Buffer = Buffer.alloc(32),
+    private readonly onConnected?: (sessionPublicId: string, ownership: string) => Promise<void>,
   ) {}
   private context(businessId: string) {
     return tenantContext({
@@ -109,11 +110,14 @@ export class PostgresWhatsAppManager {
         connected = await this.gatewayFor(businessId).connect(
           id,
           (event) => {
-            const work = this.apply(context, businessId, id!, ownership, event, now, link);
+            const work = this.apply(context, businessId, id!, ownership, event, now, link)
+              .then(opened => {
+                if (opened === true) return this.onConnected?.(connection.sessionPublicId, ownership);
+              });
             pending.push(work);
             return work;
           },
-          this.onInbound,
+          (event) => this.onInbound(event, ownership),
           connection.sessionPublicId,
         );
       } catch {
@@ -246,6 +250,7 @@ export class PostgresWhatsAppManager {
         requestId: context.requestId,
         severity: mapped.severity as "info" | "warning" | "error",
       });
+      return event.type === "open";
     });
   }
   ownershipTokens(): string[] {

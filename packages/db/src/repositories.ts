@@ -465,17 +465,14 @@ export class PostgresRepositories {
   async routeSession(session: string) {
     return messaging.routeSession(this.db, session);
   }
-  async ingestInbound(input: {
-    businessId: string;
-    connectionId: string;
-    providerId: string;
-    remoteJid: string;
-    text: string | null;
-    receivedAt: Date;
-    classification: string;
-    senderEvidence?: SenderEvidence;
-  }) {
+  async ingestInbound(input: Parameters<typeof messaging.ingestInbound>[2]) {
     return messaging.ingestInbound(this.db, this, input);
+  }
+  async abandonedVoice(connectionId: string, ownership: string) {
+    return messaging.abandonedVoice(this.db, connectionId, ownership);
+  }
+  async finishVoice(source: Parameters<typeof messaging.finishVoice>[2], text?: string | null) {
+    return messaging.finishVoice(this.db, this, source, text);
   }
   async loadAiMessage(messageId: string, requireDue = false) {
     return messaging.loadAiMessage(this.db, messageId, requireDue);

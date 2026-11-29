@@ -61,7 +61,7 @@ export class PostgresAiJobProcessor {
       this.context(job.businessId, job.correlationId),
       (r) => r.loadAiMessage(job.messageId),
     );
-    if (!data) return null;
+    if (!data || data.voice_status === "unheard") return null;
     const turns = data.turns.filter(visible),
       summary = validSummary(data.summaries),
       through = Math.max(0, ...turns.map((turn) => Number(turn.sequence))),
@@ -88,6 +88,15 @@ export class PostgresAiJobProcessor {
     );
     if (!release) return;
     try {
+      if (initial.voice_status === "unheard") {
+        await this.pools.worker.run(context, async repo => {
+          const source = await repo.lockAgendaSource(job.messageId);
+          if (source?.voice_status === "unheard")
+            await repo.saveGenerated(job.messageId, job.businessId,
+              "No pude entender tu nota de voz. ¿Podés reenviarla o escribir tu consulta?");
+        });
+        return;
+      }
       // Native execution has no language gate or legacy fallback.
       let conversationFailure: unknown;
       const outcome = await this.agenda.withAgentSession(job, async session => {

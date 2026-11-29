@@ -17,6 +17,25 @@ export async function routeSession(db: Db, session: string) {
     )[0] ?? null
   );
 }
+type VoiceSession = { sessionPublicId: string; ownership?: string };
+type VoiceSource = VoiceSession & { connectionId: string; messageId: string; recover?: boolean };
+
+async function lockVoiceConnection(db: Db, repo: PostgresRepositories, connectionId: string, voice: VoiceSession):
+  Promise<{ outcome: "unknown_session" | "automation_inactive" } | { ownership: string | null }> {
+  const [connection] = await db<{ ownership_token: string | null }[]>`select ownership_token from whatsapp_connections
+      where id=${connectionId} and session_public_id=${voice.sessionPublicId} and state='CONNECTED'
+      and (${voice.ownership ?? null}::uuid is null or ownership_token=${voice.ownership ?? null}) for no key update`;
+  if (!connection) return { outcome: "unknown_session" } as const;
+  const route = await repo.routeSession(voice.sessionPublicId);
+  if (route?.connection_id !== connectionId) return { outcome: "unknown_session" } as const;
+  if (route.business_status !== "active" || !route.agent_active) return { outcome: "automation_inactive" } as const;
+  return { ownership: connection.ownership_token };
+}
+
+function enqueueAi(db: Db, businessId: string, providerId: string, messageId: string, due: Date) {
+  return db`insert into outbox_events(business_id,topic,stable_key,payload,next_attempt_at) values(${businessId},'ai.generate',${`ai:${providerId}`},${db.json({ businessId, messageId })},${due}) on conflict do nothing`;
+}
+
 export async function ingestInbound(db: Db, repo: PostgresRepositories, input: {
   businessId: string;
   connectionId: string;
@@ -26,6 +45,7 @@ export async function ingestInbound(db: Db, repo: PostgresRepositories, input: {
   receivedAt: Date;
   classification: string;
   senderEvidence?: SenderEvidence;
+  voice?: VoiceSession;
 }) {
   const seen = await db`insert into inbox_events(business_id,source,stable_key) values(${input.businessId},'baileys',${input.providerId}) on conflict do nothing returning id`;
   if (!seen.length) return null;
@@ -50,6 +70,19 @@ export async function ingestInbound(db: Db, repo: PostgresRepositories, input: {
     const persisted = await db`select id from messages where business_id=${input.businessId} and connection_id=${input.connectionId} and provider_message_id=${input.providerId} and direction='outbound'`;
     if (echo.length || persisted.length) return { duplicate: false, generatedEcho: true };
   }
+  let voiceOwnership: string | null = null;
+  if (input.voice) {
+    const connection = await lockVoiceConnection(db, repo, input.connectionId, input.voice);
+    if ("outcome" in connection) return connection;
+    voiceOwnership = connection.ownership;
+    // Provider timestamps can arrive out of order, especially across sockets.
+    // An automated outbound acknowledgement is not a newer customer/manual event.
+    const [newer] = await db`select id from messages m where m.conversation_id=${conversation.id}
+      and m.received_at>${input.receivedAt} and (m.direction='inbound' or not exists (
+        select 1 from outbound_commands o where o.conversation_id=m.conversation_id
+        and (o.provider_message_id=m.provider_message_id or o.outbound_id::text=m.provider_message_id))) limit 1`;
+    if (newer) return { outcome: "voice_superseded" } as const;
+  }
   const sequence = Number(
     (
       await db<
@@ -68,7 +101,7 @@ export async function ingestInbound(db: Db, repo: PostgresRepositories, input: {
   const message = (
     await db<
       { id: string }[]
-    >`insert into messages(business_id,conversation_id,connection_id,provider_message_id,sequence,direction,raw_text,received_at) values(${input.businessId},${conversation.id},${input.connectionId},${input.providerId},${sequence},'inbound',${input.text!},${input.receivedAt}) returning id`
+    >`insert into messages(business_id,conversation_id,connection_id,provider_message_id,sequence,direction,raw_text,received_at,voice_status,voice_ownership_token) values(${input.businessId},${conversation.id},${input.connectionId},${input.providerId},${sequence},'inbound',${input.voice ? "" : input.text!},${input.receivedAt},${input.voice ? "pending" : null},${voiceOwnership}) returning id`
   )[0]!;
   if (senderPhone) await db`insert into whatsapp_received_senders(business_id,message_id,connection_id,phone)
       values(${input.businessId},${message.id},${input.connectionId},${senderPhone})`;
@@ -78,9 +111,42 @@ export async function ingestInbound(db: Db, repo: PostgresRepositories, input: {
   await db`update messages set processing_state='superseded' where conversation_id=${conversation.id} and direction='inbound' and id<>${message.id} and processing_state in ('pending','generated')`;
   await db`update outbound_commands set state='failed',failure_code='superseded',updated_at=now() where conversation_id=${conversation.id} and state='generated'`;
   await db`update outbox_events set published_at=now() where topic='ai.generate' and published_at is null and payload->>'messageId' in (select id::text from messages where conversation_id=${conversation.id} and processing_state='superseded')`;
-  await db`insert into outbox_events(business_id,topic,stable_key,payload,next_attempt_at) values(${input.businessId},'ai.generate',${`ai:${input.providerId}`},${db.json({ businessId: input.businessId, messageId: message.id })},${due}) on conflict do nothing`;
+  if (!input.voice) await enqueueAi(db, input.businessId, input.providerId, message.id, due);
   return { duplicate: false, messageId: message.id, sequence };
 }
+
+export function abandonedVoice(db: Db, connectionId: string, ownership: string) {
+  return db<{ id: string }[]>`select m.id from messages m join conversations c on c.latest_inbound_id=m.id
+    where m.connection_id=${connectionId} and m.processing_state='pending' and m.voice_status='pending'
+      and m.voice_ownership_token is distinct from ${ownership}::uuid`;
+}
+
+export async function finishVoice(db: Db, repo: PostgresRepositories, source: VoiceSource, text?: string | null) {
+  await db`select c.id from conversations c join messages m on m.conversation_id=c.id where m.id=${source.messageId} for update of c`;
+  const [message] = await db<{
+    conversation_id: string; business_id: string; provider_message_id: string;
+    reply_due_at: Date; voice_ownership_token: string | null;
+  }[]>`select m.conversation_id,m.business_id,m.provider_message_id,c.reply_due_at,m.voice_ownership_token
+    from messages m join conversations c on c.latest_inbound_id=m.id
+    where m.id=${source.messageId} and m.connection_id=${source.connectionId}
+      and m.processing_state='pending' and m.voice_status='pending'`;
+  if (!message) return "voice_superseded";
+  const connection = await lockVoiceConnection(db, repo, source.connectionId, source);
+  if ("outcome" in connection) {
+    if (connection.outcome === "automation_inactive") {
+      await db`update messages set processing_state='superseded' where id=${source.messageId}`;
+      await db`update conversations set latest_inbound_id=null,reply_due_at=null where id=${message.conversation_id}`;
+    }
+    return connection.outcome;
+  }
+  const ownsReservation = message.voice_ownership_token === connection.ownership;
+  if (source.recover ? ownsReservation : !ownsReservation) return "voice_superseded";
+  if (text === undefined) return "accepted"; // Recheck between media retrieval and paid transcription.
+  await db`update messages set raw_text=${text ?? ""},voice_status=${text ? null : "unheard"},voice_ownership_token=null where id=${source.messageId}`;
+  await enqueueAi(db, message.business_id, message.provider_message_id, source.messageId, message.reply_due_at);
+  return "accepted";
+}
+
 export async function loadAiMessage(db: Db, messageId: string, requireDue = false) {
   const message = (
     await db<
@@ -91,8 +157,9 @@ export async function loadAiMessage(db: Db, messageId: string, requireDue = fals
         conversation_id: string;
         connection_id: string;
         raw_text: string;
+        voice_status: "pending" | "unheard" | null;
       }[]
-    >`select m.id,m.business_id,m.sequence,m.conversation_id,m.connection_id,m.raw_text from messages m join conversations c on c.id=m.conversation_id and c.business_id=m.business_id join businesses b on b.id=m.business_id join agent_configs a on a.business_id=b.id join whatsapp_connections w on w.id=m.connection_id where m.id=${messageId} and m.direction='inbound' and m.processing_state='pending' and c.latest_inbound_id=m.id and (not ${requireDue} or c.reply_due_at<=now()) and b.status='active' and a.active and w.state='CONNECTED'`
+    >`select m.id,m.business_id,m.sequence,m.conversation_id,m.connection_id,m.raw_text,m.voice_status from messages m join conversations c on c.id=m.conversation_id and c.business_id=m.business_id join businesses b on b.id=m.business_id join agent_configs a on a.business_id=b.id join whatsapp_connections w on w.id=m.connection_id where m.id=${messageId} and m.direction='inbound' and m.processing_state='pending' and m.voice_status is distinct from 'pending' and c.latest_inbound_id=m.id and (not ${requireDue} or c.reply_due_at<=now()) and b.status='active' and a.active and w.state='CONNECTED'`
   )[0];
   if (!message) return null;
   const profile =
@@ -112,11 +179,12 @@ export async function loadAiMessage(db: Db, messageId: string, requireDue = fals
       id: string;
       sequence: string;
       direction: "inbound" | "outbound";
-      raw_text: string;
+      raw_text: string | null;
       processing_state: string;
       closes_group: boolean;
     }[]
-  >`select m.id,m.sequence,m.direction,m.raw_text,m.processing_state,
+  >`select m.id,m.sequence,m.direction,
+      case when m.voice_status is null then m.raw_text end raw_text,m.processing_state,
       case when m.direction='inbound' then m.processing_state in ('ai_failed','silent_completed') or exists(
         select 1 from outbound_commands o where o.business_id=m.business_id
         and o.connection_id=m.connection_id and o.conversation_id=m.conversation_id
@@ -134,12 +202,16 @@ export async function loadAiMessage(db: Db, messageId: string, requireDue = fals
   // identity also prevents guessing that a sent row was a manual reply.
   const closedThrough = turns.reduce((closed, turn) => turn.closes_group && Number(turn.sequence) < Number(message.sequence)
     ? Math.max(closed, Number(turn.sequence)) : closed, 0);
-  const currentGroup = turns.filter((turn) => turn.direction === 'inbound'
+  // A clarification can close an input group without acting as a customer turn.
+  const hasText = <T extends { raw_text: string | null }>(turn: T): turn is T & { raw_text: string } =>
+    turn.raw_text !== null;
+  const visibleTurns = turns.every(hasText) ? turns : turns.filter(hasText);
+  const currentGroup = visibleTurns.filter((turn) => turn.direction === 'inbound'
     && Number(turn.sequence) > closedThrough && Number(turn.sequence) <= Number(message.sequence));
   const summaries = await db<
     { version: number; covered_through: string; structured_summary: any }[]
   >`select version,covered_through,structured_summary from conversation_summaries where conversation_id=${message.conversation_id} and covered_through<=(select coalesce(max(sequence),0) from messages where conversation_id=${message.conversation_id}) order by covered_through desc,version desc`;
-  return { ...message, profile, agent, turns, summaries, currentGroup };
+  return { ...message, profile, agent, turns: visibleTurns, summaries, currentGroup };
 }
 export async function loadSummarySource(db: Db, conversationId: string, coveredThrough: number) {
   const exists = (
@@ -155,7 +227,7 @@ export async function loadSummarySource(db: Db, conversationId: string, coveredT
       raw_text: string;
       processing_state: string;
     }[]
-  >`select sequence,direction,raw_text,processing_state from messages where conversation_id=${conversationId} and sequence<=${coveredThrough} order by sequence`;
+  >`select sequence,direction,raw_text,processing_state from messages where conversation_id=${conversationId} and sequence<=${coveredThrough} and voice_status is null order by sequence`;
   const summaries = await db<
     { version: number; covered_through: string; structured_summary: any }[]
   >`select version,covered_through,structured_summary from conversation_summaries where conversation_id=${conversationId} and covered_through<=${coveredThrough} order by covered_through desc,version desc`;

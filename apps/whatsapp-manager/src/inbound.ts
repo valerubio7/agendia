@@ -17,6 +17,7 @@ export interface InboundWhatsAppEvent {
   text: string | null;
   receivedAt: number;
   senderEvidence?: SenderEvidence;
+  loadVoice?(): Promise<Uint8Array>;
 }
 
 export type InboundOutcome =
@@ -27,6 +28,7 @@ export type InboundOutcome =
   | "accepted_business"
   | "ignored_non_text"
   | "automation_inactive"
+  | "voice_superseded"
   | "accepted";
 export interface InboundResult {
   outcome: InboundOutcome;
@@ -38,7 +40,7 @@ export function classifyInbound(
 ):
   | Exclude<
       InboundOutcome,
-      "unknown_session" | "duplicate" | "automation_inactive" | "generated_echo"
+      "unknown_session" | "duplicate" | "automation_inactive" | "generated_echo" | "voice_superseded"
     > {
   if (event.chatType === "group") return "ignored_group";
   if (event.kind !== "text" || event.text === null) return "ignored_non_text";
@@ -46,14 +48,35 @@ export function classifyInbound(
 }
 
 type Pools = ReturnType<typeof createRuntimePools>;
+class VoiceAdmissionRejected extends Error {
+  constructor(readonly outcome: InboundOutcome) { super(outcome); }
+}
+
 export class PostgresInboundHandler {
-  constructor(private pools: Pools) {}
-  async handle(event: InboundWhatsAppEvent): Promise<InboundResult> {
+  constructor(private pools: Pools, private transcribe?: (bytes: Uint8Array) => Promise<string | null>) {}
+
+  async recoverVoice(sessionPublicId: string, ownership: string): Promise<void> {
+    const route = await this.pools.manager.run(undefined, r => r.routeSession(sessionPublicId));
+    if (!route) return;
+    const context = tenantContext({
+      businessId: route.business_id, actorId: "whatsapp-manager",
+      role: "internal_worker", requestId: "voice-recovery",
+    });
+    const pending = await this.pools.manager.run(context, r => r.abandonedVoice(route.connection_id, ownership));
+    for (const { id } of pending)
+      await this.pools.manager.run(context, r => r.finishVoice({
+        messageId: id, connectionId: route.connection_id, sessionPublicId, ownership, recover: true,
+      }, null));
+  }
+
+  async handle(event: InboundWhatsAppEvent, ownership?: string): Promise<InboundResult> {
     const route = await this.pools.manager.run(undefined, (r) =>
       r.routeSession(event.sessionPublicId),
     );
     if (!route) return { outcome: "unknown_session" };
-    let outcome: InboundOutcome = classifyInbound(event);
+    const loadVoice = event.kind === "audio" && event.chatType === "individual" && !event.fromMe
+      ? event.loadVoice : undefined;
+    let outcome: InboundOutcome = loadVoice ? "accepted" : classifyInbound(event);
     if (
       outcome === "accepted" &&
       (route.business_status !== "active" || !route.agent_active)
@@ -65,23 +88,48 @@ export class PostgresInboundHandler {
       role: "internal_worker",
       requestId: `inbound:${event.providerMessageId}`,
     });
-    const stored = await this.pools.manager.run(context, (r) =>
-      r.ingestInbound({
-        businessId: route.business_id,
-        connectionId: route.connection_id,
-        providerId: event.providerMessageId,
-        remoteJid: event.remoteJid,
-        text: event.text,
-        receivedAt: new Date(event.receivedAt),
-        classification: outcome,
-        ...(outcome === "accepted" && event.senderEvidence ? { senderEvidence: event.senderEvidence } : {}),
-      }),
-    );
-    if (!stored) return { outcome: "duplicate" };
-    if (stored.generatedEcho) return { outcome: "generated_echo" };
-    if (outcome !== "accepted" && outcome !== "accepted_business") return { outcome };
-    if (stored.sequence === undefined)
-      throw new Error("accepted message was not persisted");
-    return { outcome, sequence: stored.sequence };
+    const voiceSession = { sessionPublicId: event.sessionPublicId, ...(ownership ? { ownership } : {}) };
+    try {
+      const stored = await this.pools.manager.run(context, async (r) => {
+        const result = await r.ingestInbound({
+          businessId: route.business_id,
+          connectionId: route.connection_id,
+          providerId: event.providerMessageId,
+          remoteJid: event.remoteJid,
+          text: event.text,
+          receivedAt: new Date(event.receivedAt),
+          classification: outcome,
+          ...(outcome === "accepted" && event.senderEvidence ? { senderEvidence: event.senderEvidence } : {}),
+          ...(outcome === "accepted" && loadVoice ? { voice: voiceSession } : {}),
+        });
+        // A stale socket must not consume the receipt before the current one sees it.
+        if (result?.outcome) throw new VoiceAdmissionRejected(result.outcome);
+        return result;
+      });
+      if (!stored) return { outcome: "duplicate" };
+      if (loadVoice && stored.messageId) {
+        const source = { ...voiceSession, messageId: stored.messageId, connectionId: route.connection_id };
+        let text: string | null = null;
+        if (this.transcribe) {
+          const bytes = await Promise.resolve().then(loadVoice).catch(() => null);
+          if (bytes?.byteLength) {
+            const eligible = await this.pools.manager.run(context, r => r.finishVoice(source));
+            if (eligible !== "accepted") return { outcome: eligible };
+            try { text = (await this.transcribe(bytes))?.trim() || null; }
+            catch { /* The worker asks for a resend without involving the agent. */ }
+          }
+        }
+        const finished = await this.pools.manager.run(context, r => r.finishVoice(source, text));
+        if (finished !== "accepted") return { outcome: finished };
+      }
+      if (stored.generatedEcho) return { outcome: "generated_echo" };
+      if (outcome !== "accepted" && outcome !== "accepted_business") return { outcome };
+      if (stored.sequence === undefined)
+        throw new Error("accepted message was not persisted");
+      return { outcome, sequence: stored.sequence };
+    } catch (error) {
+      if (error instanceof VoiceAdmissionRejected) return { outcome: error.outcome };
+      throw error;
+    }
   }
 }
