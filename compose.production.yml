@@ -27,6 +27,8 @@ services:
       ADMIN_DATABASE_URL: ${ADMIN_DATABASE_URL:?ADMIN_DATABASE_URL is required}
       APP_ORIGIN: ${APP_ORIGIN:?APP_ORIGIN is required}
       WHATSAPP_LINK_CODE_KEY: ${WHATSAPP_LINK_CODE_KEY:?WHATSAPP_LINK_CODE_KEY is required}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-}
     networks:
       app:
         aliases:
@@ -56,6 +58,7 @@ services:
     environment:
       WORKER_DATABASE_URL: ${WORKER_DATABASE_URL:?WORKER_DATABASE_URL is required}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:?DEEPSEEK_API_KEY is required}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-}
     networks:
       dokploy: {}
 

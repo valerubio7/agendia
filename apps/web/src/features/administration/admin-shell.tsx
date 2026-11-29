@@ -10,7 +10,7 @@ import { AdminIcon } from "./admin-icons";
 import "./admin.css";
 
 const destinations = [
-  ["/solicitudes", "Inicio", "home"], ["/businesses", "Negocios", "briefcase"], ["/ajustes", "Ajustes", "sliders"],
+  ["/solicitudes", "Inicio", "home"], ["/businesses", "Negocios", "briefcase"], ["/agentes", "Agentes", "chat"], ["/ajustes", "Ajustes", "sliders"],
 ] as const;
 
 export function AdminShell({ children, logout }: { children: ReactNode; logout: PanelLogoutProps }) {

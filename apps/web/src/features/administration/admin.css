@@ -140,6 +140,7 @@
 .adm-danger-zone strong { font-size: 13px; color: #9c3e2b; }
 .adm-danger-zone p { font-size: 11px; line-height: 1.5; margin-top: 5px; max-width: 330px; }
 .adm-shell .adm-danger-zone button { padding: 12px 16px; font-size: 13px; font-weight: 760; }
+
 .adm-timing-form { display: grid; gap: 12px; }
 .adm-timing-input { display: grid; gap: 6px; }
 .adm-timing-input label { color: #1a412d; font-size: 13px; font-weight: 780; }
@@ -210,4 +211,79 @@
   .adm-dialog-body { margin-inline: 21px; }
   .adm-dialog-footer { padding: 14px 21px 21px; }
   .adm-shell .adm-dialog .adm-dialog-footer button { padding-inline: 10px; font-size: 12px; }
+}
+
+/* Agentes uses the same rail and paper surround as the rest of Admin. */
+.adm-shell .adm-agents { height: 100dvh; grid-template-rows: minmax(0, 1fr); padding-bottom: 24px; }
+.adm-agents:has(> .admin-feedback:not(:empty)) { grid-template-rows: auto minmax(0, 1fr); }
+.adm-inbox { display: grid; grid-template-columns: clamp(212px, 23vw, 294px) minmax(0, 1fr); }
+.adm-threads, .adm-thread-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-color: #aebdaf transparent; }
+.adm-threads { padding: 12px; border-right: 1px solid var(--adm-border); background: var(--surface); }
+.adm-threads input {
+  width: 100%; margin-bottom: 10px; padding: 10px; border: 1px solid var(--adm-border);
+  border-radius: 9px; background: #fffdf7; color: var(--ink); font: inherit;
+}
+.adm-inbox :is(input, textarea)::placeholder { color: #607464; opacity: 1; }
+.adm-thread-row {
+  display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 8px; text-align: left;
+  border: 0; border-radius: 12px; background: transparent; color: inherit; font: inherit;
+}
+.adm-thread-row:hover { background: #f4f8f2; }
+.adm-thread-row[aria-pressed="true"] { background: var(--pine-soft); box-shadow: inset 3px 0 var(--coral); }
+.adm-thread-row:nth-child(3n+1) .adm-avatar { background: var(--coral-soft); color: var(--coral-ink); }
+.adm-thread-row:nth-child(3n) .adm-avatar { background: var(--honey-soft); color: var(--ink); }
+.adm-thread-row > span:last-child, .adm-thread-who { min-width: 0; }
+.adm-thread-row :is(strong, small), .adm-thread-who strong { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.adm-thread-row small { color: var(--ink-2); }
+.adm-threads > p { padding: 10px 8px; color: #607464; }
+
+.adm-thread { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
+.adm-thread-tools, .adm-thread-compose { display: flex; align-items: center; gap: 14px; padding: 16px 22px; }
+.adm-thread-tools { justify-content: space-between; border-bottom: 1px solid var(--adm-border); }
+.adm-thread-who { display: flex; align-items: center; gap: 10px; font-size: 17px; color: var(--adm-pine); }
+.adm-thread-tools button, .adm-thread-compose button {
+  display: inline-grid; place-items: center; width: 44px; height: 44px; padding: 0; flex: none; border: 1px solid transparent;
+  border-radius: 11px; background: transparent; color: var(--adm-pine);
+}
+.adm-thread-tools .adm-thread-back { display: none; border-color: #d9e4d9; background: #f4f8f2; }
+.adm-thread-tools button:enabled:hover { background: #e4ece2; }
+.adm-thread-tools svg { width: 23px; height: 23px; }
+
+.adm-thread-scroll { padding: 18px clamp(15px, 5vw, 80px); }
+.adm-thread-scroll:focus-visible { outline-offset: -3px; }
+.adm-thread-scroll ol { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.adm-thread-scroll li { width: fit-content; max-width: min(80%, 56ch); padding: 8px 11px; border-radius: 10px; overflow-wrap: anywhere; }
+.adm-thread-scroll li[data-sender="Vos"] { justify-self: end; background: #e4eee3; }
+.adm-thread-scroll li b { display: block; color: #22563d; font-size: 12px; }
+.adm-thread-scroll li p { white-space: pre-wrap; font-size: 15px; }
+.adm-thread-scroll .adm-thread-status { padding: 8px 11px; color: #607464; overflow-wrap: anywhere; }
+.adm-thread-scroll .adm-thread-status:empty { padding: 0; }
+.adm-thread-scroll ol:not(:empty) { margin-bottom: 8px; }
+
+.adm-thread-compose { position: relative; border-top: 1px solid var(--adm-border); }
+.adm-thread-compose textarea {
+  width: 100%; height: 68px; min-width: 0; padding: 12px 66px 12px 14px; border: 1px solid #dce6da;
+  border-radius: 12px; background: var(--adm-pane); color: #173c28; font: inherit; resize: none;
+}
+.adm-thread-compose textarea::placeholder { font-size: 13px; font-weight: 740; }
+.adm-thread-compose .adm-thread-send { position: absolute; right: 32px; bottom: 26px; border-radius: 50%; }
+.adm-thread-send:enabled:hover { filter: brightness(.9); }
+.adm-shell .adm-thread-send:disabled { opacity: 1; background: #e4ece2; border-color: #d3e1d3; color: var(--ink-2); }
+.adm-thread-send svg { width: 21px; height: 21px; }
+
+@media (max-width: 920px) {
+  .adm-shell .adm-agents { height: calc(100dvh - 64px); padding-bottom: 14px; }
+  .adm-thread-tools, .adm-thread-compose { padding: 10px 12px; }
+  .adm-thread-compose .adm-thread-send { right: 22px; bottom: 20px; }
+  .adm-thread-scroll li { max-width: 92%; }
+}
+@media (max-width: 700px) {
+  .adm-inbox { grid-template-columns: minmax(0, 1fr); }
+  .adm-threads { border: 0; }
+  .adm-inbox[data-reading="false"] .adm-thread, .adm-inbox[data-reading="true"] .adm-threads { display: none; }
+  .adm-thread-tools .adm-thread-back { display: inline-grid; }
+}
+@media (max-width: 540px) {
+  .adm-thread-tools { gap: 5px; }
+  .adm-thread-row .adm-avatar { width: 32px; height: 32px; }
 }

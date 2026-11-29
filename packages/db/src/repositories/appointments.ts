@@ -28,7 +28,10 @@ const appointmentAvailabilityCommand = z.object({
   serviceId: appointmentId, date: CalendarDateSchema, resourceId: appointmentId.optional(),
 }).strict();
 /** Server-owned, after authorization. Business ownership is NOT customer/sender identity proof. */
-export type AppointmentAvailabilityContext = { appointmentId?: string; clock?: () => string };
+export type AppointmentAvailabilityContext = { appointmentId?: string; clock?: () => string; simulation?: {
+  current?: StoredAppointment;
+  busy: readonly (EpochInterval & { resourceId: string })[];
+} };
 export type AppointmentAvailabilityOption = {
   start: string; startMs: number; endMs: number; resourceId: string; terms: AppointmentTermsSnapshot;
 };
@@ -111,10 +114,11 @@ async function appointmentAction(repo: PostgresRepositories, businessId: string,
   if (!current) throw new AppointmentError("UNKNOWN_OWNED_ID");
   return { current, facts: facts.data };
 }
+export const appointmentNotesCommand = z.object({ notes: z.string().refine(text => !text.includes("\u0000")).nullable() });
 /** Caller establishes action facts; only notes change, including on started Confirmed bookings. */
 export async function setAppointmentNotes(db: Db, repo: PostgresRepositories, businessId: string, id: string, input: unknown, trusted: AppointmentActionContext): Promise<StoredAppointment> {
   await repo.acquireBusinessCalendarLock({ businessId });
-  const parsed = z.object({ notes: z.string().refine(text => !text.includes("\u0000")).nullable() }).safeParse(input);
+  const parsed = appointmentNotesCommand.safeParse(input);
   if (!parsed.success) throw new AppointmentError("INVALID_INPUT");
   const { current } = await appointmentAction(repo, businessId, id, trusted);
   if (!canEditAppointmentNotes(current.state).ok) throw new AppointmentError("NOTES_LOCKED");
@@ -130,17 +134,20 @@ export async function transitionAppointment(db: Db, repo: PostgresRepositories, 
   const parsed = AppointmentStateSchema.safeParse(target);
   if (!parsed.success) throw new AppointmentError("INVALID_INPUT");
   const { current, facts } = await appointmentAction(repo, businessId, id, trusted);
-  const policy = canTransitionAppointment(current, parsed.data, facts);
+  assertAppointmentTransition(current, parsed.data, facts);
+  const updated = await db`update appointments set state=${parsed.data},updated_at=now()
+      where business_id=${businessId} and id=${current.id} and state='confirmed' returning id`;
+  if (!updated.length) throw new AppointmentError("STATE_LOCKED");
+  return { ...current, state: parsed.data };
+}
+export function assertAppointmentTransition(current: StoredAppointment, target: AppointmentState, facts: AppointmentActionContext) {
+  const policy = canTransitionAppointment(current, target, facts);
   if (!policy.ok) {
     const errors = { notes_locked: "NOTES_LOCKED", not_transition: "NOT_TRANSITION", invalid_action_context: "INVALID_ACTION_CONTEXT",
       attendance_forbidden: "ATTENDANCE_FORBIDDEN", invalid_attendance_time: "INVALID_ATTENDANCE_TIME",
       before_start: "BEFORE_START", confirmation_required: "CONFIRMATION_REQUIRED" } as const;
     throw new AppointmentError(errors[policy.error]);
   }
-  const updated = await db`update appointments set state=${parsed.data},updated_at=now()
-      where business_id=${businessId} and id=${current.id} and state='confirmed' returning id`;
-  if (!updated.length) throw new AppointmentError("STATE_LOCKED");
-  return { ...current, state: parsed.data };
 }
 /** Caller UoW owns client + appointment + audit/outbox rollback; no messaging effects here.
  * Shared business lock precedes every lookup. SQL GiST remains the raw-writer backstop.
@@ -193,7 +200,9 @@ export async function createAppointment(db: Db, repo: PostgresRepositories, busi
   }
 }
 /** Business-scoped advisory read, in one tenant transaction under the shared calendar lock.
- * Caller must bind the real sender/customer before supplying reschedule context (T14/T15).
+ * Caller must bind the real sender/customer before supplying a real appointment ID.
+ * Isolated simulations supply their owned local appointment and local busy intervals instead;
+ * no real occupancy may be excluded by a simulated identity.
  * No reservation or effects: create/change must revalidate after this transaction releases.
  */
 export async function listAppointmentAvailability(db: Db, repo: PostgresRepositories, businessId: string, input: unknown,
@@ -202,12 +211,12 @@ export async function listAppointmentAvailability(db: Db, repo: PostgresReposito
   businessId = businessId.toLowerCase();
   const parsed = appointmentAvailabilityCommand.safeParse(input);
   const ownedId = trusted.appointmentId === undefined ? undefined : appointmentId.safeParse(trusted.appointmentId);
-  if (!parsed.success || (ownedId && !ownedId.success) || (trusted.clock !== undefined && typeof trusted.clock !== "function"))
+  if (!parsed.success || (ownedId && (!ownedId.success || trusted.simulation)) || (trusted.clock !== undefined && typeof trusted.clock !== "function"))
     throw new AppointmentError("INVALID_INPUT");
   const clock = InstantSchema.safeParse((trusted.clock ?? (() => new Date().toISOString()))());
   if (!clock.success) throw new AppointmentError("INVALID_INPUT");
   const now = clock.data;
-  const current = ownedId?.success ? await repo.getAppointment(businessId, ownedId.data) : null;
+  const current = ownedId?.success ? await repo.getAppointment(businessId, ownedId.data) : trusted.simulation?.current ?? null;
   if (ownedId && !current) throw new AppointmentError("UNKNOWN_OWNED_ID");
   if (current) {
     if (current.state !== "confirmed") throw new AppointmentError("STATE_LOCKED");
@@ -254,13 +263,14 @@ export async function listAppointmentAvailability(db: Db, repo: PostgresReposito
   const earliestStart = choices.reduce((earliest, choice) => Math.min(earliest, choice.startMs), Infinity);
   const latestEnd = choices.reduce((latest, choice) => Math.max(latest, choice.endMs), -Infinity);
   // Numeric occupancy only: raw busy strings need not be coherent or positive-year ISO.
+  const excludedRealId = ownedId?.success ? current!.id : null;
   const busy = await db<{ resourceId: string; startMs: string; endMs: string }[]>`
       select resource_id "resourceId",start_ms "startMs",end_ms "endMs" from appointments
       where business_id=${businessId} and state='confirmed' and resource_id in ${db(eligible.map(resource => resource.id))}
-        and (${current?.id ?? null}::uuid is null or id<>${current?.id ?? null}::uuid)
+        and (${excludedRealId}::uuid is null or id<>${excludedRealId}::uuid)
         and start_ms<${latestEnd} and end_ms>${earliestStart}`;
   const busyByResource = new Map<string, EpochInterval[]>();
-  for (const row of busy) {
+  for (const row of [...busy, ...(trusted.simulation?.busy ?? [])]) {
     const intervals = busyByResource.get(row.resourceId) ?? [];
     intervals.push({ startMs: Number(row.startMs), endMs: Number(row.endMs) });
     busyByResource.set(row.resourceId, intervals);

@@ -29,6 +29,7 @@
       "name": "@agendia/api",
       "version": "0.4.0",
       "dependencies": {
+        "@agendia/ai-deepseek": "workspace:*",
         "@agendia/auth": "workspace:*",
         "@agendia/contracts": "workspace:*",
         "@agendia/db": "workspace:*",
