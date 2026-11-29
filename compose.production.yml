@@ -74,6 +74,7 @@ services:
       BAILEYS_KMS_VERSION: ${BAILEYS_KMS_VERSION:?BAILEYS_KMS_VERSION is required}
       BAILEYS_KMS_KEY: ${BAILEYS_KMS_KEY:?BAILEYS_KMS_KEY is required}
       WHATSAPP_LINK_CODE_KEY: ${WHATSAPP_LINK_CODE_KEY:?WHATSAPP_LINK_CODE_KEY is required}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
     networks:
       dokploy: {}
 
