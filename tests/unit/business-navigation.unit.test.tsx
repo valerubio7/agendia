@@ -61,7 +61,8 @@ test.each(["business", "admin"])("%s disables both logout buttons without announ
   expect(html).not.toContain("Cerrando sesión…");
 });
 
-test.each(["/solicitudes", "/businesses", "/ajustes"])("admin marks %s as current in both admin-only menus", path => {
+const adminPaths = ["/solicitudes", "/businesses", "/agentes", "/ajustes"];
+test.each(adminPaths)("admin marks %s as current in both admin-only menus", path => {
   const html = shell(path, "/businesses", true, "admin");
   expect(html).toContain('data-variant="admin"');
   expect(nav(html, "Navegación del negocio")).toBe("");
@@ -71,7 +72,7 @@ test.each(["/solicitudes", "/businesses", "/ajustes"])("admin marks %s as curren
   for (const [, menu] of menus) {
     const links = menu!.match(/<a\b[^>]*>/g) ?? [];
     const href = (link: string) => link.match(/\bhref="([^"]+)"/)?.[1];
-    expect(links.map(href)).toEqual(["/solicitudes", "/businesses", "/ajustes"]);
+    expect(links.map(href)).toEqual(adminPaths);
     expect(links.filter(link => /\baria-current="page"/.test(link)).map(href)).toEqual([path]);
   }
 });

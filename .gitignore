@@ -48,3 +48,6 @@ Thumbs.db
 .atl/
 .codegraph/
 /biz_cookies.txt
+
+# Local design canvas and prototypes
+/design/

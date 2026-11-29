@@ -1,6 +1,6 @@
 import {
   ToolConversationRequestSchema, TOOL_CONVERSATION_LIMITS, AGENT_SYSTEM_PROMPT,
-  type ToolConversationMessage,
+  type ConversationSummaryContent, type ToolConversationMessage,
 } from "@agendia/domain";
 import { REQUEST_BUDGET_BYTES, requestBytes } from "./limits.ts";
 import { agentToolDefinitions } from "./tools.ts";
@@ -11,7 +11,7 @@ interface AgentSource {
   summaries: { covered_through: string; structured_summary: unknown }[];
 }
 const SUMMARY_KEYS = ["facts", "requests", "commitments", "preferences", "openItems"];
-function boundedSummary(value: unknown): boolean {
+export function boundedSummary(value: unknown): value is ConversationSummaryContent {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   return Object.keys(record).length === 5 && SUMMARY_KEYS.every(key => Array.isArray(record[key])

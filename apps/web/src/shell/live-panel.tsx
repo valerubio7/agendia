@@ -804,6 +804,7 @@ export function LivePanel({ mode, loginTitle = "Iniciar sesión", adminEntrance 
     return (
       <AdminBusinessesScreen
           businesses={businesses}
+          logoutPending={logoutPending}
           responseTiming={responseTiming}
           saveResponseTimingAction={(timing) => runAdminMutation(
             () => api.saveResponseTiming(timing), "Tiempos guardados",

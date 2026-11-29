@@ -331,6 +331,11 @@ export class ApiClient {
   saveResponseTiming = (responseTiming: ResponseTiming["responseTiming"]) =>
     this.call<ResponseTiming>("/admin/response-timing", "PUT", { responseTiming });
   businesses = () => this.call<Business[]>("/admin/businesses");
+  createSimulation = (id: string, signal?: AbortSignal) =>
+    this.call<{ simulationId: string }>(`/admin/businesses/${encodeURIComponent(id)}/simulations`, "POST", undefined, "no-store", signal);
+  sendSimulationMessage = (id: string, simulationId: string, text: string, signal?: AbortSignal) =>
+    this.call<{ text: string | null }>(`/admin/businesses/${encodeURIComponent(id)}/simulations/${encodeURIComponent(simulationId)}/messages`,
+      "POST", { text }, "no-store", signal);
   deleteBusiness = (id: string, signal?: AbortSignal) =>
     this.call<void>(`/admin/businesses/${encodeURIComponent(id)}`, "DELETE", undefined, undefined, signal);
   setBusinessStatus = (id: string, status: "active" | "suspended") =>

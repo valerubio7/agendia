@@ -18,6 +18,7 @@ const destinations: Record<string, readonly [string, string, ...string[]] | unde
   "/whatsapp": ["WhatsApp", "Vinculación de WhatsApp", "Número del negocio", "Estado de la conexión"],
   "/solicitudes": ["Solicitudes pendientes", "Solicitudes de alta", "Negocio", "Fecha de solicitud"],
   "/businesses": ["Negocios", "Directorio de negocios", "Estado operativo", "Agente IA", "WhatsApp"],
+  "/agentes": ["Agentes", "Chat de prueba", "Negocios", "Conversación"],
   "/ajustes": ["Ajustes", "Tiempos de respuesta", "Configuración global"],
 };
 

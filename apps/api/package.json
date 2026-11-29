@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@agendia/ai-deepseek": "workspace:*",
     "@agendia/auth": "workspace:*",
     "@agendia/contracts": "workspace:*",
     "@agendia/db": "workspace:*",
