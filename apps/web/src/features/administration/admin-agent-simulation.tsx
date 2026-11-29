@@ -56,7 +56,8 @@ export function AdminAgentSimulation({ businesses, disabled, feedback }: { busin
     if (reset) requests.current.get(id)?.abort();
     requests.current.set(id, controller);
     let stage: NonNullable<Thread["pending"]> = current.simulationId ? "send" : "start";
-    update(id, { ...(reset ? empty : {}), pending: stage, failure: null });
+    const messages: Message[] = reset ? empty.messages : [...current.messages, { sender: "Vos", text: current.draft }];
+    update(id, { ...(reset ? empty : { messages, draft: "" }), pending: stage, failure: null });
     try {
       let simulationId = current.simulationId;
       if (!simulationId) {
@@ -72,12 +73,12 @@ export function AdminAgentSimulation({ businesses, disabled, feedback }: { busin
         const { text } = await api.sendSimulationMessage(id, simulationId, current.draft, signal);
         if (signal.aborted) return;
         if (text !== null && typeof text !== "string") throw new TypeError("Invalid simulation reply");
-        update(id, { simulationId, draft: "", messages: [...current.messages, { sender: "Vos", text: current.draft },
-          ...(text === null ? [] : [{ sender: "Agente" as const, text }])] });
+        update(id, text === null ? { simulationId } : { simulationId, messages: [...messages, { sender: "Agente", text }] });
       }
     } catch {
-      // An unconfirmed send may have reached the server. Never replay it into that chat.
-      if (!signal.aborted) update(id, { simulationId: null, failure: stage });
+      // Only a failed start is safe to retry: no message was sent.
+      if (!signal.aborted) update(id, { simulationId: null, failure: stage,
+        ...(!reset && stage === "start" ? { messages: current.messages, draft: current.draft } : {}) });
     } finally {
       if (!signal.aborted) {
         requests.current.delete(id);

@@ -114,41 +114,53 @@ test("Agentes scopes drafts, API sessions and late replies to the selected busin
   expect(calls).toHaveLength(2);
   await composer.fill(atLimit);
   await send.click();
-  await expect(messages).toHaveText(["Vos Hola turnos", "Agente ¿En qué te ayudo?", `Vos ${atLimit.trim()}`]);
+  await expect(composer).toBeEditable();
+  const afterNull = ["Vos Hola turnos", "Agente ¿En qué te ayudo?", `Vos ${atLimit.trim()}`];
+  await expect(messages).toHaveText(afterNull);
 
+  const beforeReply = [...afterNull, "Vos Respuesta demorada"];
   try {
     await composer.fill("Respuesta demorada");
     await send.click();
     await expect.poll(() => calls.length).toBe(4);
     await expect(main.getByRole("status")).toHaveText("Esperando respuesta…");
+    await expect(messages).toHaveText(beforeReply);
+    await expect(messages.last()).toBeVisible();
+    await expect(composer).toHaveValue("");
     await expect(send).toBeDisabled();
     await second.click();
     await expect(messages).toHaveCount(0);
     await expect(composer).toHaveValue("");
     await composer.fill("Hola Casa Oliva");
     await first.click();
-    await expect(composer).toHaveValue("Respuesta demorada");
+    await expect(messages).toHaveText(beforeReply);
+    await expect(composer).toHaveValue("");
     await second.click();
     await expect(composer).toHaveValue("Hola Casa Oliva");
     await send.click();
+    await expect(composer).toBeEditable();
     await expect(messages).toHaveText(["Vos Hola Casa Oliva"]);
   } finally { delayed.resolve(); }
   await expect(first).toContainText("Respuesta de Negocio");
   await expect(messages).toHaveText(["Vos Hola Casa Oliva"]);
   await first.click();
-  await expect(messages.last()).toHaveText("Agente Respuesta de Negocio");
+  const afterReply = [...beforeReply, "Agente Respuesta de Negocio"];
+  await expect(messages).toHaveText(afterReply);
   await expect(composer).toHaveValue("");
   try {
     await composer.fill("Respuesta descartada");
     await send.click();
     await expect.poll(() => calls.length).toBe(7);
+    await expect(messages).toHaveText([...afterReply, "Vos Respuesta descartada"]);
     await reset.click();
     await expect(messages).toHaveCount(0);
     await expect(composer).toHaveValue("");
     await expect(composer).toBeFocused();
   } finally { stale.resolve(); }
+  await expect(composer).toBeEditable();
   await composer.fill("Después de reiniciar");
   await composer.press("Enter");
+  await expect(composer).toBeEditable();
   await expect(messages).toHaveText(["Vos Después de reiniciar"]);
   await second.click();
   await expect(messages).toHaveText(["Vos Hola Casa Oliva"]);
@@ -208,12 +220,15 @@ test("mobile opens the inbox first, restores focus and reports failures without 
   await page.setViewportSize({ width: 390, height: 844 });
   let starts = 0;
   let turns = 0;
+  const starting = Promise.withResolvers<void>();
   await page.route(simulations, async route => {
     if (route.request().url().endsWith("/messages")) {
       const fail = ++turns === 1;
       await route.fulfill(fail ? { status: 500, json: { message: "internal fixture message" } } : { json: { text: "Un gusto, ¿para cuándo?" } });
-    } else if (++starts === 1) await route.fulfill({ status: 500, json: { message: "internal fixture message" } });
-    else await route.fulfill({ status: 201, json: { simulationId: `chat-${starts}` } });
+    } else if (++starts === 1) {
+      await starting.promise;
+      await route.fulfill({ status: 500, json: { message: "internal fixture message" } });
+    } else await route.fulfill({ status: 201, json: { simulationId: `chat-${starts}` } });
   });
   await page.getByRole("button", { name: "Abrir navegación" }).click();
   await page.getByRole("link", { name: "Agentes", exact: true }).click();
@@ -236,7 +251,15 @@ test("mobile opens the inbox first, restores focus and reports failures without 
   await expect(row).toBeFocused();
   await row.click();
   await expect(composer).toHaveValue("Hola");
-  await send.click();
+  try {
+    await send.click();
+    await expect.poll(() => starts).toBe(1);
+    await expect(main.getByRole("status")).toHaveText("Iniciando conversación…");
+    expect(turns).toBe(0);
+    await expect.soft(messages).toHaveText(["Vos Hola"]);
+    await expect.soft(messages.first()).toBeVisible();
+    await expect.soft(composer).toHaveValue("");
+  } finally { starting.resolve(); }
   await expect(alert).toHaveText("No se pudo iniciar la simulación. Volvé a intentar.");
   await expect(composer).toHaveValue("Hola");
   await expect(messages).toHaveCount(0);
@@ -245,14 +268,16 @@ test("mobile opens the inbox first, restores focus and reports failures without 
   await send.click();
   await expect(alert).toHaveText("No se pudo confirmar el envío. Iniciá una nueva conversación.");
   await expect(send).toBeDisabled();
-  await expect(messages).toHaveCount(0);
-  await expect(composer).toHaveValue("Hola");
+  await expect.soft(messages).toHaveText(["Vos Hola"]);
+  await expect.soft(messages.first()).toBeVisible();
+  await expect.soft(composer).toHaveValue("");
   await composer.press("Enter");
   expect(starts).toBe(2);
   expect(turns).toBe(1);
   await reset.click();
   await expect(composer).toBeEditable();
   await expect(composer).toHaveValue("");
+  await expect(messages).toHaveCount(0);
   await expect(alert).toHaveCount(0);
   expect(starts).toBe(3);
   expect(turns).toBe(1);
