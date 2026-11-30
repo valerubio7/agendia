@@ -1,11 +1,16 @@
+import { createDecipheriv, createHmac, timingSafeEqual } from "node:crypto";
 import makeWASocket, {
   Browsers,
   BufferJSON,
+  DEFAULT_ORIGIN,
+  DEF_MEDIA_HOST,
   fetchLatestWaWebVersion,
+  getMediaKeys,
   initAuthCreds,
   type AuthenticationState,
   type SignalDataSet,
   type SignalDataTypeMap,
+  type proto,
 } from "@whiskeysockets/baileys";
 import type { BaileysLifecycleEvent } from "../../../apps/whatsapp-manager/src/connection.ts";
 import type { BaileysAuthStore } from "./auth-store.ts";
@@ -20,7 +25,7 @@ type RawContent = {
   conversation?: unknown;
   extendedTextMessage?: { text?: unknown } | null;
   imageMessage?: unknown;
-  audioMessage?: unknown;
+  audioMessage?: proto.Message.IAudioMessage | null;
   videoMessage?: unknown;
   documentMessage?: unknown;
 };
@@ -47,6 +52,7 @@ export type NormalizedInboundEvent = {
   text: string | null;
   receivedAt: number;
   senderEvidence?: SenderEvidence;
+  loadVoice?(): Promise<Uint8Array>;
 };
 export type BaileysSocket = {
   user?: { id: string };
@@ -128,6 +134,65 @@ export function normalizeBaileysMessage(
   };
 }
 const individualJid = /^[^@\s]+@(s\.whatsapp\.net|lid)$/;
+const maxVoiceBytes = 10 * 1024 * 1024;
+const voiceMacBytes = 10;
+const maxEncryptedVoiceBytes = maxVoiceBytes + 16 + voiceMacBytes;
+
+async function loadVoice(audio: proto.Message.IAudioMessage): Promise<Uint8Array> {
+  const failed = new Error("WhatsApp voice download failed");
+  try {
+    const source = audio.directPath || audio.url;
+    if (!source || audio.mediaKey?.byteLength !== 32) throw failed;
+    const origin = audio.url ? new URL(audio.url).origin : `https://${DEF_MEDIA_HOST}`;
+    const url = new URL(source, origin);
+    if (url.protocol !== "https:" || !url.hostname.endsWith(".whatsapp.net") ||
+        url.port || url.username || url.password) throw failed;
+
+    // Baileys' media fetch does not forward the abort signal or redirect policy.
+    const response = await fetch(url, {
+      headers: { Origin: DEFAULT_ORIGIN },
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      throw failed;
+    }
+    const reader = response.body.getReader();
+    let encrypted = new Uint8Array(0), size = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const nextSize = size + value.byteLength;
+        if (nextSize > maxEncryptedVoiceBytes) throw failed;
+        if (nextSize > encrypted.byteLength) {
+          const grown = new Uint8Array(Math.min(maxEncryptedVoiceBytes, Math.max(nextSize, encrypted.byteLength * 2)));
+          grown.set(encrypted);
+          encrypted = grown;
+        }
+        encrypted.set(value, size);
+        size = nextSize;
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+
+    if (size <= voiceMacBytes) throw failed;
+    const ciphertext = encrypted.subarray(0, size - voiceMacBytes);
+    const tag = encrypted.subarray(size - voiceMacBytes, size);
+    const { iv, cipherKey, macKey } = await getMediaKeys(audio.mediaKey, "audio");
+    if (!macKey) throw failed;
+    const expectedTag = createHmac("sha256", macKey).update(iv).update(ciphertext).digest().subarray(0, voiceMacBytes);
+    if (!timingSafeEqual(tag, expectedTag)) throw failed;
+    const decipher = createDecipheriv("aes-256-cbc", cipherKey, iv);
+    const voice = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    if (!voice.byteLength || voice.byteLength > maxVoiceBytes) throw failed;
+    return voice;
+  } catch {
+    throw failed;
+  }
+}
 
 export class BaileysAuthStateAdapter {
   constructor(
@@ -247,15 +312,34 @@ export class BaileysGateway {
         });
       return pendingCreds;
     });
+    const inboundTails = new Map<string, Promise<unknown>>();
     socket.ev.on(
       "messages.upsert",
       async ({ messages, type }: { messages?: RawMessage[]; type?: string }) => {
+        const pending = [];
         for (const raw of messages ?? []) {
           // Mapping-store updates happen before decryption. Only successful live
           // receive upserts attest identity, never history/append or raw mappings.
           const event = normalizeBaileysMessage(sessionPublicId, raw, type === "notify");
-          if (event) await onInbound(event);
+          if (!event) continue;
+          const audio = raw.message?.audioMessage;
+          if (event.kind === "audio" && event.chatType === "individual" &&
+              !event.fromMe && audio?.ptt === true) {
+            // History must not claim the provider ID ahead of the live note.
+            if (type !== "notify") continue;
+            event.loadVoice = () => loadVoice(audio);
+          }
+          const jid = event.remoteJid;
+          const next = (inboundTails.get(jid) ?? Promise.resolve())
+            .catch(() => undefined)
+            .then(() => onInbound(event))
+            .finally(() => {
+              if (inboundTails.get(jid) === next) inboundTails.delete(jid);
+            });
+          inboundTails.set(jid, next);
+          pending.push(next);
         }
+        await Promise.all(pending);
       },
     );
     socket.ev.on("connection.update", async (update: Update) => {

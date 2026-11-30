@@ -2,6 +2,26 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+test("production voice configuration is optional and only passed to the WhatsApp manager", async () => {
+  const env = { PATH: process.env.PATH, API_DATABASE_URL: "api", ADMIN_DATABASE_URL: "admin",
+    WORKER_DATABASE_URL: "worker", MANAGER_DATABASE_URL: "manager", MIGRATOR_DATABASE_URL: "migrator",
+    APP_ORIGIN: "http://example.test", WHATSAPP_LINK_CODE_KEY: "example", DEEPSEEK_API_KEY: "example",
+    BAILEYS_KMS_VERSION: "1", BAILEYS_KMS_KEY: "example" };
+  for (const key of [undefined, "test-groq-key"]) {
+    const child = Bun.spawn(["docker", "compose", "--env-file", "/dev/null", "-f", "compose.production.yml", "config", "--format", "json"], {
+      env: key === undefined ? env : { ...env, GROQ_API_KEY: key }, stdout: "pipe", stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    expect(code).toBe(0);
+    expect(stderr).toBe("");
+    const { services } = JSON.parse(stdout);
+    expect(services["agendia-whatsapp-manager"].environment.GROQ_API_KEY).toBe(key ?? "");
+    for (const [name, service] of Object.entries(services) as [string, { environment?: Record<string, string> }][]) {
+      if (name !== "agendia-whatsapp-manager") expect(service.environment ?? {}).not.toHaveProperty("GROQ_API_KEY");
+    }
+  }
+});
+
 // Exercise the production Compose dependency graph without production credentials or data.
 test("each deployment runs migrations before starting database consumers and blocks on failure", async () => {
   const directory = await mkdtemp(join(process.cwd(), ".compose-migration-test-"));

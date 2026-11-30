@@ -128,6 +128,11 @@ export async function admitWhatsAppLink(db: Db, repo: PostgresRepositories, id: 
   if (!command.link_admitted_at) {
     await repo.clearLinkCode(id);
     await repo.clearWhatsAppAuth(id);
+    // A new link may attach a different account; never recover its predecessor's voice notes.
+    await db`with abandoned as (
+      update messages set processing_state='superseded' where connection_id=${id}
+        and voice_status in ('pending','unheard') and processing_state in ('pending','generated') returning id
+    ) update conversations set latest_inbound_id=null,reply_due_at=null where latest_inbound_id in (select id from abandoned)`;
     await db`update whatsapp_connections set link_command_id=${commandId},link_pending=true,state='LINKING',version=version+1 where id=${id}`;
     await db`update outbox_events set link_admitted_at=now() where id=${commandId}`;
   }

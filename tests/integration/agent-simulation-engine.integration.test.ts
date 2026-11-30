@@ -277,7 +277,7 @@ describe("simulation on PostgreSQL", () => {
         businessId: h.businessId, connectionId, providerId: correlationId, remoteJid, text,
         receivedAt: new Date(), classification: "accepted", senderEvidence: receivedSenderEvidence({ remoteJid })!,
       }));
-      if (!accepted?.messageId) throw new Error("Missing inbound message");
+      if (!accepted || !("messageId" in accepted) || !accepted.messageId) throw new Error("Missing inbound message");
       await db.sql`update conversations set reply_due_at=now()-interval '1 second' where latest_inbound_id=${accepted.messageId}`;
       return { businessId: h.businessId, messageId: accepted.messageId, correlationId };
     };

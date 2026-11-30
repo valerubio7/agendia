@@ -15,6 +15,7 @@ import {
 } from "@agendia/whatsapp-baileys";
 import { PostgresWhatsAppManager, type WhatsAppGateway } from "./connection.ts";
 import { PostgresInboundHandler } from "./inbound.ts";
+import { transcribeVoice } from "./voice-transcription.ts";
 import {
   AiOutboxDispatcher,
   type JobPublisher,
@@ -101,7 +102,9 @@ export function createProductionWhatsAppManager(
   socketFactory?: SocketFactory,
   onInbound?: (
     event: import("./inbound.ts").InboundWhatsAppEvent,
+    ownership: string,
   ) => unknown,
+  onConnected?: (sessionPublicId: string, ownership: string) => Promise<void>,
 ) {
   const database = env.MANAGER_DATABASE_URL ?? env.DATABASE_URL;
   if (!database)
@@ -136,6 +139,7 @@ export function createProductionWhatsAppManager(
     undefined,
     onInbound,
     linkCodeKey,
+    onConnected,
   );
   const outboundGateway: OutboundGateway = {
     send: async (command) => {
@@ -154,8 +158,9 @@ export const createMessagingRuntime = (
   gateway: OutboundGateway,
   ownerId: string,
   ownershipTokens: () => string[],
+  transcribe?: ConstructorParameters<typeof PostgresInboundHandler>[1],
 ) => ({
-  inbound: new PostgresInboundHandler(pools),
+  inbound: new PostgresInboundHandler(pools, transcribe),
   aiOutbox: new AiOutboxDispatcher(pools, queue),
   outbound: new PostgresOutboundDispatcher(pools, gateway, ownerId, ownershipTokens),
 });
@@ -164,8 +169,9 @@ export async function startWhatsAppManager(
   socketFactory?: SocketFactory,
 ) {
   let inbound: PostgresInboundHandler | undefined;
-  const runtime = createProductionWhatsAppManager(env, socketFactory, (event) =>
-      inbound?.handle(event),
+  const runtime = createProductionWhatsAppManager(env, socketFactory,
+      (event, ownership) => inbound?.handle(event, ownership),
+      async (session, ownership) => inbound?.recoverVoice(session, ownership),
     ),
     queueUrl = env.WORKER_DATABASE_URL ?? env.DATABASE_URL;
   if (!queueUrl)
@@ -184,6 +190,7 @@ export async function startWhatsAppManager(
     runtime.outboundGateway,
     runtime.ownerId,
     () => runtime.manager.ownershipTokens(),
+    env.GROQ_API_KEY?.trim() ? (bytes) => transcribeVoice(bytes, env.GROQ_API_KEY!) : undefined,
   );
   inbound = messaging.inbound;
   await runtime.manager.restart();
