@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { PostgresInboundHandler, type InboundWhatsAppEvent } from "./inbound.ts";
 
 const voice = (jid = "54911@s.whatsapp.net", id = "voice-1"): InboundWhatsAppEvent => ({
@@ -56,5 +56,18 @@ describe("per-sender transcription cap (audit S29)", () => {
     expect(h.finished.filter(text => text === null)).toHaveLength(3);
     await h.handler.handle(voice("54922@s.whatsapp.net", "other"), "own");
     expect(h.transcriptions()).toBe(6);
+  });
+  test("forgets senders after their window so the cap state stays bounded", async () => {
+    const h = harness();
+    try {
+      setSystemTime(new Date("2026-01-01T00:00:00Z"));
+      for (let i = 0; i < 3; i++) await h.handler.handle(voice(`5491${i}@s.whatsapp.net`, `a${i}`), "own");
+      setSystemTime(new Date("2026-01-01T01:00:01Z"));
+      await h.handler.handle(voice("54999@s.whatsapp.net", "late"), "own");
+      // No public surface exposes memory; the map must hold only the sender still inside its window.
+      expect((h.handler as unknown as { transcriptions: Map<string, number[]> }).transcriptions.size).toBe(1);
+    } finally {
+      setSystemTime();
+    }
   });
 });

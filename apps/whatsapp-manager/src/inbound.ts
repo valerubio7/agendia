@@ -61,8 +61,11 @@ export class PostgresInboundHandler {
   constructor(private pools: Pools, private transcribe?: (bytes: Uint8Array) => Promise<string | null>) {}
 
   private admitTranscription(jid: string): boolean {
-    const now = Date.now(),
-      recent = (this.transcriptions.get(jid) ?? []).filter(at => now - at < TRANSCRIPTION_WINDOW_MS);
+    const now = Date.now();
+    // Forget senders whose window expired, so the map stays bounded by recent senders.
+    for (const [key, times] of this.transcriptions)
+      if (now - times[times.length - 1]! >= TRANSCRIPTION_WINDOW_MS) this.transcriptions.delete(key);
+    const recent = (this.transcriptions.get(jid) ?? []).filter(at => now - at < TRANSCRIPTION_WINDOW_MS);
     if (recent.length >= MAX_TRANSCRIPTIONS_PER_JID) {
       this.transcriptions.set(jid, recent);
       return false;
