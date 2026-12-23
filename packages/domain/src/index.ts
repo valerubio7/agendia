@@ -1,4 +1,3 @@
-export * from "./administration.ts";
 export * from "./business-profile.ts";
 export * from "./services.ts";
 export * from "./appointments/lifecycle.ts";

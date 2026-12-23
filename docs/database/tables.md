@@ -85,6 +85,7 @@
 | <a name="login_throttle_global"></a>[`login_throttle_global`](../../packages/db/migrations/0000_base.sql#L463-L468) | Contador de una sola fila: 120 intentos de ingreso por minuto. | Compartido por todas las cuentas; se aplica antes de verificar la contraseña. |
 | <a name="login_throttle_accounts"></a>[`login_throttle_accounts`](../../packages/db/migrations/0000_base.sql#L469-L474) | Hasta 20 intentos cada 15 min por hash del correo normalizado. | No guarda el correo. La admisión limpia vencidos en lotes, no necesariamente al vencer. |
 | <a name="registration_throttle"></a>[`registration_throttle`](../../packages/db/migrations/0004_registration.sql#L1-L3) | Contador de una sola fila: 30 solicitudes de alta por minuto. | Es independiente del presupuesto de inicio de sesión. |
+| <a name="source_throttle"></a>[`source_throttle`](../../packages/db/migrations/0012_source_throttle.sql) | Por IP de origen (hash): 60 intentos de ingreso y 20 solicitudes de alta por minuto. | Se comprueba **antes** de los presupuestos globales: una IP agotada no gasta el presupuesto de nadie más. No guarda la IP. |
 
 **Cambios de esquema:** [0003 · Inactividad de sesión](../../packages/db/migrations/0003_session_idle_ttl.sql), [0007 · Baja de negocio](../../packages/db/migrations/0007_private_business_purge.sql) y [0008 · Código SQL al rechazar cambios de negocio](../../packages/db/migrations/0008_ownership_sqlstate.sql).
 

@@ -73,19 +73,23 @@ export function registerAdministrationRoutes(
   app.put("/admin/businesses/:id/status", async (request, reply) => {
     const auth = await requireAdmin(request, reply, true);
     if (!auth) return;
+    const id = z.string().uuid().safeParse((request.params as { id: string }).id);
+    if (!id.success) return fail(reply, request, 404, "NOT_FOUND", "Resource not found");
+    const body = z.object({ status: z.enum(["active", "suspended"]) }).safeParse(request.body);
+    if (!body.success) return fail(reply, request, 400, "VALIDATION_FAILED", "Invalid status");
+    const { status } = body.data, businessId = id.data.toLowerCase();
     try {
-      const { id } = request.params as { id: string };
-      const { status } = z
-        .object({ status: z.enum(["active", "suspended"]) })
-        .parse(request.body);
-      if (!(await pools.admin.run(undefined, (repo) => repo.business(id))))
+      if (!(await pools.admin.run(undefined, (repo) => repo.business(businessId))))
         return fail(reply, request, 404, "NOT_FOUND", "Resource not found");
-      await adminWrite(auth, request, id, `business.${status}`, (repo) =>
-        repo.setBusinessStatus(id, status),
+      await adminWrite(auth, request, businessId, `business.${status}`, (repo) =>
+        repo.setBusinessStatus(businessId, status),
       );
-      return pools.admin.run(undefined, (repo) => repo.business(id));
-    } catch {
-      return fail(reply, request, 400, "VALIDATION_FAILED", "Invalid status");
+      return pools.admin.run(undefined, (repo) => repo.business(businessId));
+    } catch (error) {
+      // A deletion that commits between the existence check and the write leaves nothing to update.
+      if (error instanceof Error && error.message === "business is deleted")
+        return fail(reply, request, 404, "NOT_FOUND", "Resource not found");
+      return fail(reply, request, 500, "INTERNAL_ERROR", "Business status update failed");
     }
   });
 }

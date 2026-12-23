@@ -155,7 +155,7 @@ test("client-name upgrade preserves archived rows, appointment relations, and ke
     });
     const businessRows = [...await f.sql`select * from businesses order by id`];
     const appointments = [...await f.sql`select * from appointments`];
-    for (const name of migrations.filter(name => name.startsWith("0009")))
+    for (const name of migrations.filter(name => name.startsWith("0009") || name.startsWith("0012")))
       files[name] = await Bun.file(new URL(name, directory)).text();
     await f.run();
     await f.run(); // Repeating the upgrade cannot normalize or rewrite the new schema again.

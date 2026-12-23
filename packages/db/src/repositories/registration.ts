@@ -1,7 +1,7 @@
 import type { Db } from "./shared.ts";
 
-export async function admitRegistration(db: Db) {
-  return (await db<{ admitted: boolean }[]>`select admit_registration() admitted`)[0]?.admitted === true;
+export async function admitRegistration(db: Db, sourceHash: string) {
+  return (await db<{ admitted: boolean }[]>`select admit_registration(${sourceHash}) admitted`)[0]?.admitted === true;
 }
 export async function submitRegistration(db: Db, name: string, email: string, phc: string) {
   return (await db<{ created: boolean }[]>`select submit_registration(${name},${email},${phc}) created`)[0]?.created === true;
