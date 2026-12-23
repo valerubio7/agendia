@@ -824,6 +824,31 @@ describe("PostgreSQL-backed Fastify auth, admin and me API", () => {
     expect(await auditCount(business.id, "business.suspended")).toBe(1);
   });
 
+  test("status change losing a race to deletion answers 404, not 500", async () => {
+    const admin = await sharedAdmin();
+    const { business } = await createBusiness("s30-gone@example.test", admin);
+    let release!: () => void, locked!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const ready = new Promise<void>(resolve => { locked = resolve; });
+    const holder = database.sql.begin(async tx => {
+      await tx`select id from businesses where id=${business.id} for update`;
+      locked();
+      await gate;
+      // Emulate the committed deletion only (the live-write trigger would reject this raw update).
+      await tx`set local session_replication_role = replica`;
+      await tx`update businesses set deleted_at=now() where id=${business.id}`;
+    });
+    await ready;
+    const pending = request("PUT", `/admin/businesses/${business.id}/status`, { ...admin, origin: ORIGIN, body: { status: "suspended" } });
+    await Bun.sleep(300);
+    release();
+    await holder;
+    const response = await pending;
+    expect(response.statusCode).toBe(404);
+    expect((await database.sql`select status from businesses where id=${business.id}`)[0]!.status).toBe("active");
+    expect(await auditCount(business.id, "business.suspended")).toBe(0);
+  });
+
   test("business deletion racing a row-then-audit writer does not deadlock (S30)", async () => {
     const admin = await sharedAdmin();
     const { business } = await createBusiness("s30-delete@example.test", admin);

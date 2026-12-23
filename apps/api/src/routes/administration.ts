@@ -85,7 +85,10 @@ export function registerAdministrationRoutes(
         repo.setBusinessStatus(businessId, status),
       );
       return pools.admin.run(undefined, (repo) => repo.business(businessId));
-    } catch {
+    } catch (error) {
+      // A deletion that commits between the existence check and the write leaves nothing to update.
+      if (error instanceof Error && error.message === "business is deleted")
+        return fail(reply, request, 404, "NOT_FOUND", "Resource not found");
       return fail(reply, request, 500, "INTERNAL_ERROR", "Business status update failed");
     }
   });
