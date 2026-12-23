@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createRuntimePools } from "@agendia/db";
-import type { AiProvider, ToolConversationProvider, ToolConversationRequest, ToolAgentMessage } from "@agendia/domain";
+import type { ToolConversationProvider, ToolConversationRequest, ToolAgentMessage } from "@agendia/domain";
+import { AiProviderError } from "@agendia/ai-deepseek";
 import { PostgresAiJobProcessor } from "../../apps/message-worker/src/jobs/ai-job.ts";
 import { PostgresInboundHandler } from "../../apps/whatsapp-manager/src/inbound.ts";
 import { normalizeBaileysMessage } from "../../packages/whatsapp-baileys/src/baileys-gateway.ts";
@@ -46,8 +47,7 @@ async function fixture() {
   }
   function worker(script: (request: ToolConversationRequest) => Promise<ToolAgentMessage>) {
     const requests: ToolConversationRequest[] = [];
-    const provider: AiProvider & ToolConversationProvider = {
-      generate: async () => { throw new Error("Legacy generation forbidden"); },
+    const provider: ToolConversationProvider = {
       converse: async request => { requests.push(structuredClone(request)); return { message: await script(request), providerId: "script", usageTokens: 0 }; },
     };
     return { processor: new PostgresAiJobProcessor(pools, provider), requests };
@@ -301,6 +301,20 @@ describe("production inbound native conversation with transactional tools", () =
     await retry.processor.process(job);
     expect(await h.appointments()).toHaveLength(1);
     expect(await h.outputs()).toHaveLength(2);
+  });
+  test("exhausted AI retries mark the message ai_failed with technical and audit evidence; earlier attempts stay pending", async () => {
+    const h = await fixture();
+    const job = await h.receive("hola");
+    const failing = h.worker(async () => { throw new AiProviderError("timeout"); });
+    const state = async () => (await db.sql`select processing_state from messages where id=${job.messageId}`)[0]!.processing_state;
+    await expect(failing.processor.process(job, { retryCount: 1, retryLimit: 2 })).rejects.toThrow();
+    expect(await state()).toBe("pending");
+    expect(await db.sql`select 1 from technical_events where business_id=${h.business} and code='ai.timeout'`).toHaveLength(0);
+    await expect(failing.processor.process(job, { retryCount: 2, retryLimit: 2 })).rejects.toThrow();
+    expect(await state()).toBe("ai_failed");
+    expect(await db.sql`select 1 from technical_events where business_id=${h.business} and code='ai.timeout'`).toHaveLength(1);
+    expect(await db.sql`select 1 from audit_events where business_id=${h.business} and event_type='ai.failed'`).toHaveLength(1);
+    expect(await h.outputs()).toHaveLength(0);
   });
   test("a silent farewell completes once and closes the inbound group before a new request", async () => {
     const h = await fixture();

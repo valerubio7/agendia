@@ -186,7 +186,7 @@ test('API deletion serializes with an admitted worker and rejects stale writes',
     expect(audit.at(-1)!.event_type).toBe('business.deleted');
     expect(audit.at(-1)!.previous_hash).toBe(historical.at(-1)!.event_hash);
     expect((await app.inject({ method: 'PUT', url: `/admin/businesses/${id}/status`, headers, payload: { status: 'active' } })).statusCode).toBe(404);
-    const provider = { generate: async () => { throw new Error('unexpected provider'); }, converse: async () => { throw new Error('unexpected provider'); } };
+    const provider = { converse: async () => { throw new Error('unexpected provider'); } };
     const job = { businessId: id, messageId: message!.id, correlationId: 'queued-after-delete' };
     const ai = new PostgresAiJobProcessor(pools, provider);
     expect(await ai.planSummary(job)).toBeNull();

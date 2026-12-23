@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { PgBoss } from "pg-boss";
-import type { AiProvider, ToolAgentMessage, ToolConversationProvider } from '@agendia/domain';
+import type { ToolAgentMessage, ToolConversationProvider } from '@agendia/domain';
 import { createRuntimePools, tenantContext, PostgresRepositories } from "@agendia/db";
 import {
   BaileysAuthStateAdapter,
@@ -113,10 +113,10 @@ describe("PostgreSQL messaging workers", () => {
     const after = (await db.sql`select next_attempt_at,payload from outbox_events where stable_key='ai:pace-2'`)[0]!;
     expect(after.next_attempt_at).toEqual(before.next_attempt_at);
     let earlyCalls = 0;
-    await new PostgresAiJobProcessor(pools, { generate: async () => { throw new Error('Unexpected generate'); }, converse: async () => {
+    await new PostgresAiJobProcessor(pools, { converse: async () => {
       earlyCalls++;
       return { message: { role: 'assistant', content: '{"text":"¿Podés aclarar qué necesitás?"}', toolCalls: [] }, providerId: 'test', usageTokens: 1 };
-    } } as AiProvider & ToolConversationProvider).process({ businessId: A, messageId: after.payload.messageId, correlationId: 'early' });
+    } } as ToolConversationProvider).process({ businessId: A, messageId: after.payload.messageId, correlationId: 'early' });
     expect(earlyCalls).toBe(0);
     const dispatcher = new AiOutboxDispatcher(pools, boss, immediateOutboxRecovery);
     expect(await dispatcher.dispatchBatch()).toBe(0);
@@ -237,7 +237,7 @@ describe("PostgreSQL messaging workers", () => {
     )[0]!;
     await db.sql`insert into conversation_summaries(business_id,conversation_id,version,covered_through,structured_summary) values(${A},${conversation.id},1,0,${db.sql.json({ facts: ["cliente nuevo"], requests: [], commitments: [], preferences: [], openItems: [] })})`;
     const calls: string[] = [];
-    const provider = { generate: async () => { throw new Error('Unexpected generate'); }, converse: async (request: unknown) => {
+    const provider = { converse: async (request: unknown) => {
       calls.push(JSON.stringify(request));
       const message = calls.length === 1
         ? { role: 'assistant' as const, content: null, toolCalls: [{ id: 'business', name: 'read_business', arguments: {} }] }
@@ -400,12 +400,11 @@ describe("PostgreSQL messaging workers", () => {
     const row = (await db.sql`select id from messages where provider_message_id='native-800'`)[0]!;
     const requests: any[] = [];
     const worker = new PostgresAiJobProcessor(pools, {
-      generate: async () => { throw new Error('Unexpected generate'); },
       converse: async request => {
         requests.push(request);
         return { message: { role: 'assistant', content: '{"text":"¿Podés aclarar qué necesitás?"}', toolCalls: [] }, providerId: 'test', usageTokens: 1 };
       },
-    } as AiProvider & ToolConversationProvider, 500);
+    } as ToolConversationProvider, 500);
     const job = { businessId: A, messageId: row.id, correlationId: 'native-800' };
     await worker.process(job);
     await worker.process(job);
@@ -483,12 +482,11 @@ describe("PostgreSQL messaging workers", () => {
     const worker = new PostgresAiJobProcessor(
         pools,
         {
-          generate: async () => { throw new Error('Unexpected generate'); },
           converse: async () => {
             calls.push("called");
             return { message: { role: 'assistant', content: '{"text":"¿Podés aclarar qué necesitás?"}', toolCalls: [] }, providerId: "id", usageTokens: 1 };
           },
-        } as AiProvider & ToolConversationProvider,
+        } as ToolConversationProvider,
         500,
       ),
       job = {
@@ -510,12 +508,11 @@ describe("PostgreSQL messaging workers", () => {
       ai = new PostgresAiJobProcessor(
         pools,
         {
-          generate: async () => { throw new Error('Unexpected generate'); },
           converse: async (request) => {
             aiCalls.push(request);
             return { message: { role: 'assistant', content: '{"text":"¿Podés aclarar qué necesitás?"}', toolCalls: [] }, providerId: "id", usageTokens: 1 };
           },
-        } as AiProvider & ToolConversationProvider,
+        } as ToolConversationProvider,
         300,
       );
     await inbound.handle(
@@ -619,9 +616,8 @@ describe("PostgreSQL messaging workers", () => {
       ai = new PostgresAiJobProcessor(
         pools,
         {
-          generate: async () => { throw new Error('Unexpected generate'); },
           converse: async () => ({ message: { role: 'assistant', content: '{"text":"¿Podés aclarar qué necesitás?"}', toolCalls: [] }, providerId: 'id', usageTokens: 1 }),
-        } as AiProvider & ToolConversationProvider,
+        } as ToolConversationProvider,
         40,
       ),
       plan = await ai.planSummary({
@@ -647,12 +643,11 @@ describe("PostgreSQL messaging workers", () => {
       current = new PostgresAiJobProcessor(
         pools,
         {
-          generate: async () => { throw new Error('Unexpected generate'); },
           converse: async (request) => {
             contexts.push(JSON.parse(request.messages[1]!.content!));
             return { message: { role: 'assistant', content: '{"text":"¿Podés aclarar qué necesitás?"}', toolCalls: [] }, providerId: "id", usageTokens: 1 };
           },
-        } as AiProvider & ToolConversationProvider,
+        } as ToolConversationProvider,
         500,
       );
     await makeEligible();
@@ -701,10 +696,10 @@ describe("PostgreSQL messaging workers", () => {
     const content = { facts: ['previous'], requests: [], commitments: [], preferences: [], openItems: [] };
     await db.sql`insert into conversation_summaries(business_id,conversation_id,version,covered_through,structured_summary) values(${A},${row.conversation_id},1,54,${db.sql.json(content)}),( ${A},${row.conversation_id},2,55,${db.sql.json({ facts: [] })})`;
     const payloads: any[] = [];
-    const worker = new PostgresAiJobProcessor(pools, { generate: async () => { throw new Error('Unexpected generate'); }, converse: async request => {
+    const worker = new PostgresAiJobProcessor(pools, { converse: async request => {
       payloads.push(request);
       return { message: { role: 'assistant', content: '{"text":"¿Podés aclarar qué necesitás?"}', toolCalls: [] }, providerId: 'native-mock', usageTokens: 1 };
-    } } as AiProvider & ToolConversationProvider);
+    } } as ToolConversationProvider);
     await makeEligible();
     const context = tenantContext({ businessId: A, actorId: 'test', role: 'internal_worker', requestId: 'full-source' });
     const source = await pools.worker.run(context, r => r.loadAiMessage(row.id, true));
@@ -777,10 +772,10 @@ describe("PostgreSQL messaging workers", () => {
       await makeEligible();
       const source = await pools.worker.run(context, r => r.loadAiMessage(latest.id, true));
       const requests: any[] = [];
-      await new PostgresAiJobProcessor(pools, { generate: async () => { throw new Error('Unexpected generate'); }, converse: async request => {
+      await new PostgresAiJobProcessor(pools, { converse: async request => {
         requests.push(request);
         return { message: { role: 'assistant', content: '{"text":"¿Podés aclarar qué necesitás?"}', toolCalls: [] }, providerId: 'test', usageTokens: 1 };
-      } } as AiProvider & ToolConversationProvider).process({ businessId: A, messageId: latest.id, correlationId: kind });
+      } } as ToolConversationProvider).process({ businessId: A, messageId: latest.id, correlationId: kind });
       const closed = ['failure', 'provider-failure', 'manual', 'claimed'].includes(kind);
       expect(source!.currentGroup.map(turn => turn.raw_text).join('\n')).toBe(closed ? ' \tcurrent\n ' : 'prior\n \tcurrent\n ');
       expect(requests).toHaveLength(1);
@@ -825,10 +820,10 @@ describe("PostgreSQL messaging workers", () => {
       if (context?.requestId === 'race-2' && ++reads === 2) { enter(); await gate; }
       return run(context, fn);
     };
-    const worker = new PostgresAiJobProcessor(pools, { generate: async () => { throw new Error('Unexpected generate'); }, converse: async request => {
+    const worker = new PostgresAiJobProcessor(pools, { converse: async request => {
       requests.push(request);
       return { message: { role: 'assistant', content: '{"text":"¿Podés aclarar qué necesitás?"}', toolCalls: [] }, providerId: 'test', usageTokens: 1 };
-    } } as AiProvider & ToolConversationProvider);
+    } } as ToolConversationProvider);
     await worker.process(first);
     expect(requests).toHaveLength(0);
     const context = tenantContext({ businessId: A, actorId: 'test', role: 'internal_worker', requestId: 'race-source' });
@@ -992,8 +987,7 @@ describe("bounded generation retries through real pg-boss work", () => {
       const staged: string[] = [], correlations: string[] = [];
       let enter!: () => void;
       const entered = new Promise<void>(resolve => { enter = resolve; });
-      const provider: AiProvider & ToolConversationProvider = {
-        generate: async () => { throw new Error("Unexpected generate"); },
+      const provider: ToolConversationProvider = {
         converse: async request => {
           correlations.push(request.correlationId);
           const last = request.messages.at(-1)!;

@@ -356,7 +356,7 @@ describe("S4 model-authored atomic output", () => {
     const job = await h.receive("cancelar mi turno");
     let staged: AgentToolResult | undefined;
     const result = await h.agenda.withAgentSession(job, async tools => {
-      staged = await tools.execute("cancel", { appointmentId: ap.id });
+      staged = await tools.execute("cancel", await cancellationArguments(tools, ap.id));
       return raw;
     });
     expect(staged?.status).toBe("staged_action");
@@ -1073,6 +1073,22 @@ async function cancellationEffects(messageId: string) {
     (select count(*)::int from outbox_events where topic='appointment.changed' and payload->>'sourceMessageId'=${messageId}) effects`;
   return counts;
 }
+describe("owned_appointments listing", () => {
+  test("long history cannot hide upcoming confirmed appointments; past and cancelled ones are excluded", async () => {
+    const h = await fixture(true, true, "2036-01-01T08:00:00-03:00");
+    const day = (n: number) => new Date(Date.UTC(2035, 3, 2 + n)).toISOString().slice(0, 10);
+    for (let n = 0; n < 60; n++) await savedAppointment(h, `${day(n)}T10:00:00-03:00`);
+    const upcoming = await savedAppointment(h, "2036-02-03T11:00:00-03:00");
+    const cancelled = await savedAppointment(h, "2036-02-04T11:00:00-03:00");
+    await db.sql`update appointments set state='cancelled' where id=${cancelled.id}`;
+    await h.run("mis turnos", async tools => {
+      const owned = data(await tools.execute("owned_appointments", {})) as { items: { id: string }[]; hasMore: boolean };
+      expect(owned.items.map(item => item.id)).toEqual([upcoming.id]);
+      expect(owned.hasMore).toBe(false);
+      return final(tools);
+    });
+  });
+});
 describe("current-read bound native cancellation (not semantic consent attestation)", () => {
   for (const text of ["quería cancelar mi turno", "sí quiero cancelar", "que me canceles el turno", "Hola, necesito que me canceles el turno", "sí, ese por favor"]) {
     test(`authentic interpreted request cancels without a redundant prompt: ${text}`, async () => {
@@ -1100,20 +1116,35 @@ describe("current-read bound native cancellation (not semantic consent attestati
       expect((await h.agenda.withAgentSession(job, async () => "unused")).status).toBe("not_current");
     });
   }
-  for (const native of [true, false]) test(`selected cancel bypasses pending names; native=${native}`, async () => {
+  test("selected cancel bypasses pending names", async () => {
     const h = await fixture(true, false);
     await h.run("ese horario", async tools => {
       expect((await tools.execute("prepare_booking", { serviceId: h.service, startsAt: start })).status).toBe("clarification");
       return final(tools);
     });
     const appointment = await savedAppointment(h, "2035-04-02T11:00:00-03:00");
-    await h.run(native ? "quería cancelar mi turno" : "cancelar mi turno", async tools => {
+    await h.run("quería cancelar mi turno", async tools => {
       expect((tools.context.pending as any).awaitingNames).toBe(true);
-      const args = native ? await cancellationArguments(tools, appointment.id) : { appointmentId: appointment.id };
-      expect((await tools.execute("cancel", args)).status).toBe("staged_action");
+      expect((await tools.execute("cancel", await cancellationArguments(tools, appointment.id))).status).toBe("staged_action");
       return final(tools);
     });
     expect((await h.appointments())[0]!.state).toBe("cancelled");
+  });
+  test("a customer/AI cancel of an appointment that already started is rejected; staff cancellation still works", async () => {
+    const h = await fixture(true, true, "2035-04-02T10:30:00-03:00");
+    const appointment = await savedAppointment(h, "2035-04-02T10:00:00-03:00");
+    const job = await h.receive("quería cancelar mi turno");
+    let result: AgentToolResult | undefined;
+    expect((await h.agenda.withAgentSession(job, async tools => {
+      result = await tools.execute("cancel", await cancellationArguments(tools, appointment.id));
+      return final(tools);
+    })).status).toBe("committed");
+    expect(result).toMatchObject({ status: "rejected", reason: "STATE_LOCKED" });
+    expect(await h.appointments()).toEqual([appointment]);
+    expect(await cancellationEffects(job.messageId)).toEqual({ outputs: 1, receipts: 0, effects: 0 });
+    const staff = await pools.api.run(h.context, repo => repo.transitionAppointment(h.business, appointment.id, "cancelled",
+      { actor: "businessAdmin", channel: "manual", confirmed: true, now: "2035-04-02T10:30:00-03:00" }));
+    expect(staff.state).toBe("cancelled");
   });
   test("selected contextual cancellation cannot be consumed as acceptance of an unrelated delivered quote", async () => {
     const h = await fixture();
@@ -2180,7 +2211,7 @@ describe("native metadata: authentic provenance, not semantic request attestatio
       expect(await h.appointments()).toEqual(expected!);
     });
   }
-  test("preference is not assignment eligibility; suspended catalog retains legacy metadata policy and native visibility", async () => {
+  test("preference is not assignment eligibility; a suspended resource is neither visible nor assignable", async () => {
     const h = await fixture(), ap = await savedAppointment(h), alternative = randomUUID(), otherService = randomUUID();
     await db.sql`insert into services(id,business_id,name,duration_minutes,price_ars) values(${otherService},${h.business},'Otro',30,1800)`;
     await db.sql`insert into resources(id,business_id,name,weekly_schedule) select ${alternative},${h.business},'Beatriz',weekly_schedule from resources where id=${h.resource}`;
@@ -2194,9 +2225,9 @@ describe("native metadata: authentic provenance, not semantic request attestatio
     await db.sql`update resources set status='suspended' where id=${alternative}`;
     await h.run("prefiero Ana", async tools => {
       expect((data(await tools.execute("read_resources", {})) as any).items).toEqual([]);
-      expect((await tools.execute("preference", { appointmentId: ap.id, resourceId: h.resource })).status).toBe("staged_action"); return final(tools);
+      expect((await tools.execute("preference", { appointmentId: ap.id, resourceId: h.resource })).status).toBe("rejected"); return final(tools);
     });
-    expect(await h.appointments()).toEqual([{ ...ap, customerResourcePreference: h.resource }]);
+    expect(await h.appointments()).toEqual([{ ...ap, customerResourcePreference: alternative }]);
   });
   for (const operation of ["notes", "preference"] as const) for (const state of ["started", "done", "cancelled", "no_show"] as const) {
     test(`${operation} preserves lifecycle policy for ${state}`, async () => {
@@ -2395,12 +2426,12 @@ describe("transactional agent tools", () => {
     });
     expect(Date.parse((await h.appointments())[0]!.startsAt)).toBe(Date.parse("2035-04-02T11:00:00-03:00"));
     await h.run("nota: necesito acceso", async tools => {
-      expect((await tools.execute("notes", { appointmentId: appointment.id, notes: "model replacement" })).status).toBe("staged_action");
+      expect((await tools.execute("notes", await metadataArguments(tools, appointment.id, "notes", "necesito acceso"))).status).toBe("staged_action");
       return final(tools, "Nota guardada.");
     });
     expect((await h.appointments())[0]!.notes).toBe("necesito acceso");
     await h.run("cancelar mi turno", async tools => {
-      expect((await tools.execute("cancel", { appointmentId: appointment.id })).status).toBe("staged_action");
+      expect((await tools.execute("cancel", await cancellationArguments(tools, appointment.id))).status).toBe("staged_action");
       return final(tools, "Turno cancelado.");
     });
     expect((await h.appointments())[0]!.state).toBe("cancelled");

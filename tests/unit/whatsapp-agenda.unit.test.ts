@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { normalizeBaileysMessage } from "../../packages/whatsapp-baileys/src/baileys-gateway.ts";
 import {
   receivedSenderEvidence, validSenderEvidence, explicitQuoteConfirmation, explicitCustomerNames,
-  explicitCancel, explicitChange, explicitNotes, explicitPreference, expressedBookingPreference,
-  quoteTermsEqual, quoteText, argentinaDate, nearbyDate, agendaTime, customerTemporalSelection, missingFieldText,
+  explicitPreference, expressedBookingPreference,
+  quoteTermsEqual, argentinaDate, nearbyDate, customerTemporalSelection,
   type AgendaQuote,
 } from "../../packages/domain/src/whatsapp/agenda.ts";
 import { hasToolConversationProvider } from "@agendia/domain";
@@ -14,6 +14,7 @@ const lid = "123456789@lid";
 const serviceId = "11111111-1111-4111-8111-111111111111";
 const resourceId = "22222222-2222-4222-8222-222222222222";
 const appointmentId = "33333333-3333-4333-8333-333333333333";
+const memberBinding = { evidenceReference: "a".repeat(64), messageId: appointmentId, evidence: "sin nota" };
 const terms = { serviceId, resourceId, serviceName: "Corte", resourceName: "Ana", durationMinutes: 30, priceArs: 1500 };
 const quote: AgendaQuote = {
   kind: "book", appointmentId: null, startsAt: "2030-04-01T10:15:00-03:00", terms,
@@ -99,16 +100,6 @@ describe("only explicit customer answers confer conversational authority", () =>
     expect(expressedBookingPreference("Reservar el corte, prefiero Ana", "Ana")).toBe(true);
     expect(expressedBookingPreference("El modelo dice prefiero Ana", "Ana")).toBe(false);
   });
-  test("notes are the customer's literal text, not model-generated rewritten notes", () => {
-    expect(explicitNotes("nota: llegaré con mi hija")).toBe("llegaré con mi hija");
-    expect(explicitNotes("borrar nota")).toBeNull();
-    expect(explicitNotes("el modelo agregó una nota")).toBeUndefined();
-    expect(explicitNotes("nota: secreto\u0000")).toBeUndefined();
-    expect(explicitCancel("Quiero cancelar mi turno")).toBe(true);
-    expect(explicitCancel("El turno sigue confirmado")).toBe(false);
-    expect(explicitChange("Reprogramar mi turno")).toBe(true);
-    expect(explicitChange("Consultar mi turno")).toBe(false);
-  });
 });
 
 describe("native commands and guarded customer responses", () => {
@@ -118,8 +109,9 @@ describe("native commands and guarded customer responses", () => {
       ["availability", { serviceId, date: "2030-04-01" }],
       ["prepare_booking", { serviceId, startsAt: quote.startsAt }],
       ["prepare_change", { appointmentId, startsAt: quote.startsAt }],
-      ["cancel", { appointmentId }], ["notes", { appointmentId, notes: "model suggestion" }],
-      ["preference", { appointmentId, resourceId }], ["confirm_quote", {}],
+      ["cancel", { appointmentId, binding: { evidence: "cancelar", evidenceReference: "a".repeat(64) } }],
+      ["notes", { appointmentId, notes: null, binding: memberBinding }],
+      ["preference", { appointmentId, resourceId: null, binding: memberBinding }], ["confirm_quote", {}],
     ] as const) {
       expect(parseAgentTool(name, args)).not.toBeNull();
       expect(parseAgentTool(name, { ...args, confirmed: true })).toBeNull();
@@ -134,20 +126,14 @@ describe("native commands and guarded customer responses", () => {
     expect(hasToolConversationProvider({ generate, converse: null } as any)).toBe(false);
     expect(hasToolConversationProvider({ generate, converse: async () => ({}) } as any)).toBe(true);
   });
-  test("quote names every agreed term and never claims it was saved", () => {
-    const text = quoteText(quote);
-    for (const term of ["Corte", "2030-04-01", "10:15", "30 minutos", "ARS 1500", "confirmo", "Todavía no está guardado"])
-      expect(text).toContain(term);
+  test("quote terms compare every agreed term", () => {
     expect(quoteTermsEqual(terms, { ...terms })).toBe(true);
     for (const changed of [{ priceArs: 1 }, { durationMinutes: 45 }, { serviceName: "Otro" }, { resourceId: serviceId }])
       expect(quoteTermsEqual(terms, { ...terms, ...changed })).toBe(false);
   });
   test("Argentina dates, nearby alternatives and missing prompts have deterministic formatting", () => {
     expect(argentinaDate("2030-04-02T01:00:00Z")).toBe("2030-04-01");
-    expect(agendaTime("2030-04-02T01:00:00Z")).toBe("22:00");
     expect(nearbyDate("2030-04-01", -1)).toBe("2030-03-31");
-    expect(missingFieldText(["date"])).toBe("¿Para qué día?");
-    expect(missingFieldText(["name"])).toBe("Decime tu nombre.");
   });
   test("requested dates and times come from customer text rather than model-selected arguments", () => {
     const now = "2035-04-01T08:00:00-03:00";
@@ -159,36 +145,5 @@ describe("native commands and guarded customer responses", () => {
     expect(customerTemporalSelection("2035-02-30", now)).toEqual({});
     expect(customerTemporalSelection("24:00", now)).toEqual({});
     expect(customerTemporalSelection("Reservar Corte", now)).toEqual({});
-  });
-  test("negations and third-person historical statements are not clear cancel or reschedule instructions", () => {
-    for (const text of ["No quiero cancelar", "El modelo dice cancelar", "Ayer quería cancelar", "Nunca cancelar"]) {
-      expect(explicitCancel(text)).toBe(false);
-    }
-    for (const text of ["No quiero reprogramar", "El cliente dijo cambiar", "No mover"]) {
-      expect(explicitChange(text)).toBe(false);
-    }
-  });
-  test("structural intent separates notes, metadata and ambiguous changes from explicit targets", () => {
-    for (const text of ["Cambiar nota: llegaré tarde", "Cambiar nombre del turno", "Cambiar preferencia", "Cambiar", "Cambiar mi turno", "Mover nota", "Pasar nombre"]) {
-      expect(explicitChange(text)).toBe(false);
-    }
-    expect(explicitNotes("Cambiar nota: llegaré tarde")).toBe("llegaré tarde");
-    for (const text of ["Cambiar recurso", "Cambiar el servicio del turno", "Cambiar horario", "Reprogramar mi turno", "Mover mi turno", "Pasar mi turno para mañana"]) {
-      expect(explicitChange(text)).toBe(true);
-    }
-  });
-  test("change choices require exact customer targets or category-bound answers, never incidental catalog mentions", async () => {
-    const choose = Reflect.get(await import("../../packages/domain/src/whatsapp/agenda.ts"), "customerChangeChoice");
-    const catalog = [{ id: serviceId, name: "Color" }, { id: resourceId, name: "Beatriz" }];
-    expect(choose?.("Cambiar servicio del turno a Color", "service", catalog, false)).toBe(serviceId);
-    expect(choose?.("Cambiar recurso a Beatriz", "resource", catalog, false)).toBe(resourceId);
-    expect(choose?.("Color", "service", catalog, true)).toBe(serviceId);
-    for (const text of ["Cambiar servicio del turno", "Cambiar servicio a Desconocido", "Ayer dije Color", "Color y Beatriz"]) {
-      expect(choose?.(text, "service", catalog, false)).toBeUndefined();
-    }
-    expect(choose?.("Cambiar nota: llegaré tarde", "service", [{ id: serviceId, name: "Cambiar nota: llegaré tarde" }], true)).toBeUndefined();
-    expect(choose?.("Cambiar nombre", "service", [{ id: serviceId, name: "Cambiar nombre" }], true)).toBeUndefined();
-    expect(choose?.("Color", "service", catalog, false)).toBeUndefined();
-    expect(choose?.("Color", "service", [...catalog, { id: appointmentId, name: "Color" }], true)).toBeUndefined();
   });
 });
