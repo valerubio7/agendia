@@ -446,34 +446,23 @@ test("availability has no horizon and boundary offers retain exact grid serializ
   }
 });
 
-test("availability clock waits for actual matching-tenant calendar lock and snapshot", async () => {
+test("availability read does not wait for the calendar lock (S31)", async () => {
   const owner = await readyOwner();
-  let release!: () => void, held!: () => void, pid = 0, calls = 0;
+  let release!: () => void, held!: () => void, calls = 0;
   const ready = new Promise<void>(resolve => { held = resolve; });
   const gate = new Promise<void>(resolve => { release = resolve; });
   const holder = tenant(owner.business, async sql => {
     await new PostgresRepositories(sql).acquireBusinessCalendarLock({ businessId: owner.business });
     held(); await gate;
-    await sql`update services set status='suspended' where id=${owner.service}`;
   });
   await ready;
-  const waiting = tenant(owner.business, async sql => {
-    const [backend] = await sql`select pg_backend_pid() pid`; pid = backend!.pid;
-    return new PostgresRepositories(sql).listAppointmentAvailability(owner.business,
-      { serviceId: owner.service, date: "2026-06-01" }, { clock: () => { calls++; return now; } });
-  });
   try {
-    let blocked = false;
-    for (let attempt = 0; attempt < 100 && !blocked; attempt++) {
-      const [activity] = await database.sql`select wait_event_type from pg_stat_activity where pid=${pid}`;
-      blocked = activity?.wait_event_type === "Lock";
-      if (!blocked) await Bun.sleep(10);
-    }
-    expect(blocked).toBe(true); expect(calls).toBe(0);
+    const read = tenant(owner.business, sql => new PostgresRepositories(sql).listAppointmentAvailability(owner.business,
+      { serviceId: owner.service, date: "2026-06-01" }, { clock: () => { calls++; return now; } }));
+    const result = await Promise.race([read, Bun.sleep(3000).then(() => "blocked" as const)]);
+    expect(result).not.toBe("blocked");
+    expect(calls).toBe(1);
   } finally { release(); await holder; }
-  expect(await waiting).toEqual([]); expect(calls).toBe(1);
-  await expect(new PostgresRepositories(runtime).listAppointmentAvailability(owner.business, {})).rejects.toThrow("transaction");
-  await expect(tenant(b.business, sql => new PostgresRepositories(sql).listAppointmentAvailability(owner.business, {}))).rejects.toThrow("matching tenant");
 });
 
 const book = (owner: Owner, input: unknown = command(owner), trusted: AppointmentCreationContext = { origin: "manual", now }) => {

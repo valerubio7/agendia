@@ -207,7 +207,7 @@ export async function createAppointment(db: Db, repo: PostgresRepositories, busi
  */
 export async function listAppointmentAvailability(db: Db, repo: PostgresRepositories, businessId: string, input: unknown,
   trusted: AppointmentAvailabilityContext = {}): Promise<AppointmentAvailabilityOption[]> {
-  await repo.acquireBusinessCalendarLock({ businessId });
+  // Read path: no calendar lock. Writers hold it and re-run this inside their own lock to revalidate.
   businessId = businessId.toLowerCase();
   const parsed = appointmentAvailabilityCommand.safeParse(input);
   const ownedId = trusted.appointmentId === undefined ? undefined : appointmentId.safeParse(trusted.appointmentId);

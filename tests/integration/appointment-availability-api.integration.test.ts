@@ -204,3 +204,20 @@ test("physical SQL failure is generic and inquiry has no effects", async () => {
     expect(await effects()).toEqual(before);
   } finally { await database.sql`grant select on appointments to agendia_runtime`; }
 });
+
+test("availability GET does not wait for the exclusive business calendar lock (S31)", async () => {
+  const o = await fixture();
+  let release!: () => void, locked!: () => void;
+  const ready = new Promise<void>(resolve => { locked = resolve; });
+  const held = database.sql.begin(async tx => {
+    await tx`select pg_advisory_xact_lock(hashtextextended(${"business-calendar:" + o.business},0))`;
+    locked();
+    await new Promise<void>(resolve => { release = resolve; });
+  });
+  await ready;
+  try {
+    const response = await Promise.race([get(o), Bun.sleep(3000).then(() => "blocked" as const)]);
+    expect(response).not.toBe("blocked");
+    if (response !== "blocked") expect(response.statusCode).toBe(200);
+  } finally { release(); await held; }
+});

@@ -17,9 +17,11 @@ export function registerAgentSettingsRoutes(
   app.put("/me/agent", async (request, reply) => {
     const auth = await requireTenant(request, reply, true);
     if (!auth) return;
+    const parsed = AgentConfigInputSchema.safeParse(request.body);
+    if (!parsed.success)
+      return fail(reply, request, 400, "VALIDATION_FAILED", "Invalid agent fields");
     try {
-      const parsed = AgentConfigInputSchema.parse(request.body),
-        { expectedRevision, ...fields } = parsed;
+      const { expectedRevision, ...fields } = parsed.data;
       const saved = await tenantWrite<object | null>(
         auth,
         request,
@@ -30,14 +32,12 @@ export function registerAgentSettingsRoutes(
       return (
         saved ?? fail(reply, request, 409, "CONFLICT", "Revision conflict")
       );
-    } catch {
-      return fail(
-        reply,
-        request,
-        400,
-        "VALIDATION_FAILED",
-        "Invalid agent fields",
-      );
+    } catch (error) {
+      // PostgreSQL TEXT cannot represent NUL (or invalid Unicode encodings).
+      const code = (error as { code?: unknown } | null)?.code;
+      if (code === "22021" || code === "22P05" || code === "23514")
+        return fail(reply, request, 400, "VALIDATION_FAILED", "Invalid agent fields");
+      return fail(reply, request, 500, "INTERNAL_ERROR", "Agent settings update failed");
     }
   });
 }

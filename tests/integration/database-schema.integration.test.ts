@@ -135,7 +135,7 @@ test("capability roles, forced tenant policies and owner-only throttle storage r
     await tx`select set_config('app.tenant_id','',true)`;
     expect(await tx`select business_id from business_profiles`).toHaveLength(0);
   });
-  const throttleTables = ['login_throttle_global','login_throttle_accounts'];
+  const throttleTables = ['login_throttle_global','login_throttle_accounts','source_throttle'];
   const owner = (await db.sql`select current_user owner`)[0]!.owner;
   const grants = [...await db.sql`select grantee,table_name,privilege_type,is_grantable from information_schema.table_privileges
     where table_schema='public' and table_name=any(${throttleTables}) order by grantee,table_name,privilege_type`];
@@ -151,7 +151,7 @@ test("capability roles, forced tenant policies and owner-only throttle storage r
         await tx.unsafe(`select * from ${table}`);
       })).rejects.toMatchObject({ code: '42501' });
     }
-    expect((await db.sql`select has_function_privilege(${role},'admit_login(text)','EXECUTE') allowed`)[0]!.allowed)
+    expect((await db.sql`select has_function_privilege(${role},'admit_login(text,text)','EXECUTE') allowed`)[0]!.allowed)
       .toBe(role === 'agendia_runtime');
   }
 });

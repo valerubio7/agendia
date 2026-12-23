@@ -16,8 +16,8 @@ export async function findIdentity(db: Db, email: string) {
     )[0] ?? null
   );
 }
-export async function admitLogin(db: Db, accountHash: string): Promise<boolean> {
-  return (await db<{ admitted: boolean }[]>`select admit_login(${accountHash}) admitted`)[0]?.admitted === true;
+export async function admitLogin(db: Db, accountHash: string, sourceHash: string): Promise<boolean> {
+  return (await db<{ admitted: boolean }[]>`select admit_login(${accountHash},${sourceHash}) admitted`)[0]?.admitted === true;
 }
 export async function authIdentity(db: Db, email: string) {
   return (

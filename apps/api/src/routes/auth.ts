@@ -19,7 +19,7 @@ export function registerAuthRoutes(
     if (!originOk(request)) return fail(reply, request, 403, "FORBIDDEN", "Origin rejected");
     const parsed = z.object({ name: z.string().trim().min(1).max(160), email: z.string().trim().email().max(254), password: z.string().min(16).max(1024) }).safeParse(request.body);
     if (!parsed.success || parsed.data.name.includes("\0")) return fail(reply, request, 400, "VALIDATION_FAILED", "Invalid registration data");
-    const admitted = await pools.api.run(undefined, repo => repo.admitRegistration()).catch(() => false);
+    const admitted = await pools.api.run(undefined, repo => repo.admitRegistration(digestOpaqueToken(request.ip))).catch(() => false);
     if (!admitted) {
       reply.header("retry-after", "60");
       return fail(reply, request, 429, "FORBIDDEN", "Too many registration attempts");
@@ -27,12 +27,13 @@ export function registerAuthRoutes(
     try {
       const email = parsed.data.email.toLowerCase();
       const phc = await hash(parsed.data.password, { algorithm: Algorithm.Argon2id });
-      const created = await pools.api.run(undefined, async repo => {
+      await pools.api.run(undefined, async repo => {
         const ok = await repo.submitRegistration(parsed.data.name, email, phc);
         if (ok) await repo.appendRuntimeAudit(null, { code: "auth.registration_submitted", outcome: "success", source: "api", requestId: request.id });
         return ok;
       });
-      return created ? reply.code(202).send({ pending: true }) : fail(reply, request, 409, "CONFLICT", "Registration unavailable");
+      // Same answer for new and already-known emails: the response must not reveal account existence.
+      return reply.code(202).send({ pending: true });
     } catch {
       return fail(reply, request, 500, "INTERNAL_ERROR", "Registration failed");
     }
@@ -44,7 +45,7 @@ export function registerAuthRoutes(
       const body = credentials.parse(request.body),
         normalized = body.email.trim().toLowerCase();
       // Origin was checked first. Database failure and exhaustion both fail closed before hash work.
-      const admitted = await pools.api.run(undefined, repo => repo.admitLogin(digestOpaqueToken(normalized))).catch(() => false);
+      const admitted = await pools.api.run(undefined, repo => repo.admitLogin(digestOpaqueToken(normalized), digestOpaqueToken(request.ip))).catch(() => false);
       if (!admitted) {
         reply.header("retry-after", "900");
         return fail(reply, request, 429, "FORBIDDEN", "Too many login attempts");

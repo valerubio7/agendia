@@ -17,20 +17,21 @@ export function registerBusinessProfileRoutes(
   app.put("/me/business-profile", async (request, reply) => {
     const auth = await requireTenant(request, reply, true);
     if (!auth) return;
+    const parsed = BusinessProfileSchema.safeParse(request.body);
+    if (!parsed.success)
+      return fail(reply, request, 400, "VALIDATION_FAILED", "Invalid profile fields");
+    const profile = parsed.data;
     try {
-      const profile = BusinessProfileSchema.parse(request.body);
       await tenantWrite(auth, request, "profile.updated", (repo) =>
         repo.saveFullProfile(auth.business_id!, profile),
       );
       return profile;
-    } catch {
-      return fail(
-        reply,
-        request,
-        400,
-        "VALIDATION_FAILED",
-        "Invalid profile fields",
-      );
+    } catch (error) {
+      // PostgreSQL TEXT cannot represent NUL (or invalid Unicode encodings).
+      const code = (error as { code?: unknown } | null)?.code;
+      if (code === "22021" || code === "22P05" || code === "23514")
+        return fail(reply, request, 400, "VALIDATION_FAILED", "Invalid profile fields");
+      return fail(reply, request, 500, "INTERNAL_ERROR", "Profile update failed");
     }
   });
 }
