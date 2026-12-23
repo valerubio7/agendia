@@ -15,7 +15,7 @@ let pools: ReturnType<typeof createRuntimePools>;
 let app: ReturnType<typeof buildApi>;
 let sourceCounter = 0;
 const request = (
-  method: "GET" | "POST" | "PUT",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   url: string,
   options: {
     cookie?: string;
@@ -777,24 +777,70 @@ describe("PostgreSQL-backed Fastify auth, admin and me API", () => {
     expect((await status(business.id, { status: "suspended" })).json().status).toBe("suspended");
   });
 
-  test("status change takes the audit lock before touching the business row (S30)", async () => {
-    const admin = await sharedAdmin();
-    const { business } = await createBusiness("s30@example.test", admin);
+  // Lock order everywhere: businesses row first, audit advisory lock second (status/delete/tenant writes).
+  // rowThenAudit emulates that order and is raced against every real path touching the same business.
+  const rowThenAudit = async (businessId: string, race: () => Promise<{ statusCode: number }>) => {
     let release!: () => void, locked!: () => void;
     const ready = new Promise<void>(resolve => { locked = resolve; });
     const held = database.sql.begin(async tx => {
-      await tx`select pg_advisory_xact_lock(hashtext(${"audit:" + business.id}))`;
+      await tx`select id from businesses where id=${businessId} for update`;
       locked();
       await new Promise<void>(resolve => { release = resolve; });
+      await tx`select pg_advisory_xact_lock(hashtext(${"audit:" + businessId}))`;
     });
     await ready;
-    const pending = request("PUT", `/admin/businesses/${business.id}/status`, { ...admin, origin: ORIGIN, body: { status: "suspended" } });
+    const pending = race();
     await Bun.sleep(500);
-    try {
-      // The request is blocked on the audit lock and must not yet hold the business row.
-      await database.sql.begin(tx => tx`select id from businesses where id=${business.id} for update nowait`);
-    } finally { release(); await held; }
-    expect((await pending).statusCode).toBe(200);
+    release();
+    const [helper, response] = await Promise.allSettled([held, pending]);
+    expect(helper).toMatchObject({ status: "fulfilled" });
+    expect(response).toMatchObject({ status: "fulfilled" });
+    return (response as PromiseFulfilledResult<{ statusCode: number }>).value;
+  };
+  const auditCount = async (businessId: string, type: string) =>
+    (await database.sql`select count(*)::int n from audit_events where business_id=${businessId} and event_type=${type}`)[0]!.n as number;
+
+  test("failed login racing a row-then-audit writer does not deadlock and is audited (S30)", async () => {
+    const { business } = await createBusiness("s30-failed@example.test", await sharedAdmin());
+    const before = await auditCount(business.id, "auth.login_failed");
+    const response = await rowThenAudit(business.id, () => request("POST", "/auth/login", { origin: ORIGIN, body: { email: "s30-failed@example.test", password: "wrong tenant password" } }));
+    expect(response.statusCode).toBe(401);
+    expect(await auditCount(business.id, "auth.login_failed")).toBe(before + 1);
   });
+
+  test("successful login racing a row-then-audit writer does not deadlock (S30)", async () => {
+    const { business } = await createBusiness("s30-session@example.test", await sharedAdmin());
+    const response = await rowThenAudit(business.id, () => request("POST", "/auth/login", { origin: ORIGIN, body: { email: "s30-session@example.test", password: "tenant initial password safe" } }));
+    expect(response.statusCode).toBe(200);
+    expect(await auditCount(business.id, "auth.login")).toBe(1);
+  });
+
+  test("status change racing a row-then-audit writer does not deadlock (S30)", async () => {
+    const admin = await sharedAdmin();
+    const { business } = await createBusiness("s30-status@example.test", admin);
+    const response = await rowThenAudit(business.id, () => request("PUT", `/admin/businesses/${business.id}/status`, { ...admin, origin: ORIGIN, body: { status: "suspended" } }));
+    expect(response.statusCode).toBe(200);
+    expect((await database.sql`select status from businesses where id=${business.id}`)[0]!.status).toBe("suspended");
+    expect(await auditCount(business.id, "business.suspended")).toBe(1);
+  });
+
+  test("business deletion racing a row-then-audit writer does not deadlock (S30)", async () => {
+    const admin = await sharedAdmin();
+    const { business } = await createBusiness("s30-delete@example.test", admin);
+    const response = await rowThenAudit(business.id, () => request("DELETE", `/admin/businesses/${business.id}`, { ...admin, origin: ORIGIN }));
+    expect(response.statusCode).toBe(200);
+    expect((await database.sql`select deleted_at is not null deleted from businesses where id=${business.id}`)[0]!.deleted).toBe(true);
+    expect(await auditCount(business.id, "business.deleted")).toBe(1);
+  });
+
+  test("tenant write racing a row-then-audit writer does not deadlock (S30)", async () => {
+    const { business } = await createBusiness("s30-tenant@example.test", await sharedAdmin());
+    const tenant = await login("s30-tenant@example.test", "tenant initial password safe");
+    const profile = { displayName: "Lock order", description: "", address: "" };
+    const response = await rowThenAudit(business.id, () => request("PUT", "/me/business-profile", { ...tenant, origin: ORIGIN, body: profile }));
+    expect(response.statusCode).toBe(200);
+    expect((await database.sql`select display_name from business_profiles where business_id=${business.id}`)[0]!.display_name).toBe("Lock order");
+  });
+
   test("CSRF bootstrap is origin/header/session protected, stable across tabs and compatible with old tokens", csrfBootstrapRegression);
 });

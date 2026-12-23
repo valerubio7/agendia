@@ -69,7 +69,8 @@ export async function appendAudit(
   businessId: string,
   event: { eventType: string; outcome: string; eventHash: string },
 ) {
-  await db`select pg_advisory_xact_lock(hashtext(${"audit:" + businessId}))`;
+  // Lock order everywhere: businesses row first, audit advisory lock second.
+  await db`select lock_business_audit(${businessId})`;
   const previous = (
     await db<
       { stream_sequence: string; event_hash: string }[]

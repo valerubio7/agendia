@@ -18,8 +18,6 @@ export async function createBusinessUser(db: Db, repo: PostgresRepositories, row
   });
 }
 export async function setBusinessStatus(db: Db, id: string, status: string) {
-  // Same order as append_runtime_audit/appendAudit (audit lock first, then rows) to avoid deadlocks.
-  await db`select pg_advisory_xact_lock(hashtext(${"audit:" + id}))`;
   const changed = await db`update businesses set status=${status} where id=${id} returning id`;
   if (!changed.length) return false;
   await db`update auth_identities set active=${status === "active"} where business_id=${id}`;
