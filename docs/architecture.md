@@ -164,7 +164,7 @@ El [Compose de producción](../compose.production.yml) despliega los cuatro proc
 
 Web y API se comunican por una red interna. El navegador usa `/api` en el dominio del panel y Next lo dirige a la API, sin exigir exposición pública directa de esta. El destino interno se incorpora al construir la web: cambiar solo el entorno de una imagen ya construida no reconstruye ese camino. El ingreso HTTPS se configura en Dokploy; Compose no crea PostgreSQL ni publica puertos al host.
 
-El setup aplica y valida migraciones. Si detecta la pérdida de permisos característica de un restore nativo de Dokploy, repara esos permisos y cancela trabajo pendiente restaurado antes de habilitar nuevos consumidores. Es una preparación privilegiada y temporal, no un servicio de negocio; los runtimes usan conexiones de base con capacidades acotadas, no el acceso del migrador.
+El setup aplica y valida migraciones. Si detecta la pérdida de permisos característica de un restore nativo de Dokploy, falla salvo que se ejecute con `AGENDIA_RESTORE_REPAIR=1`; con esa variable cancela el trabajo pendiente restaurado y repara esos permisos antes de habilitar nuevos consumidores. Es una preparación privilegiada y temporal, no un servicio de negocio; los runtimes usan conexiones de base con capacidades acotadas, no el acceso del migrador.
 
 **Esta puerta ordena el arranque, no acredita salud.** La web no espera a la API ni al setup, por lo que verla arrancar no demuestra que todo funcione. El setup tampoco ejecuta el restore, detecta cualquier problema de base o detiene versiones antiguas que ya estén trabajando.
 

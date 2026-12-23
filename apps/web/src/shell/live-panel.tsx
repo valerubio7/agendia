@@ -498,7 +498,7 @@ export function LivePanel({ mode, loginTitle = "Iniciar sesión", adminEntrance 
   }, [mode]);
   useEffect(() => {
     if (mode !== "login" && viewState === "ready" && !logoutPending)
-      return startSessionActivity(window, api.activity);
+      return startSessionActivity(window, api.activity, Date.now, () => setViewState("session-recovery"));
   }, [mode, viewState, logoutPending]);
   const startWhatsAppLink = async () => {
     if (monitorRef.current) return;

@@ -1,4 +1,4 @@
-FROM oven/bun:1.4.0-debian AS production-dependencies
+FROM oven/bun:1.4.0-debian@sha256:5bb0f9be3a1a36a03e27c9a9dd894a3b1ad26657155c7df4dda771e17bf872ef AS production-dependencies
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml ./
 COPY apps/api/package.json ./apps/api/package.json
@@ -13,7 +13,7 @@ COPY packages/ai-deepseek/package.json ./packages/ai-deepseek/package.json
 COPY packages/whatsapp-baileys/package.json ./packages/whatsapp-baileys/package.json
 RUN bun install --frozen-lockfile --production
 
-FROM oven/bun:1.4.0-debian AS runtime
+FROM oven/bun:1.4.0-debian@sha256:5bb0f9be3a1a36a03e27c9a9dd894a3b1ad26657155c7df4dda771e17bf872ef AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=production-dependencies /app/package.json ./package.json

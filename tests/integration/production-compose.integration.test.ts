@@ -84,3 +84,20 @@ test("each deployment runs migrations before starting database consumers and blo
     await rm(directory, { recursive: true, force: true });
   }
 }, 120_000);
+
+test("every long-running production service has a healthcheck that only needs bun", async () => {
+  const child = Bun.spawn(["docker", "compose", "--env-file", "/dev/null", "-f", "compose.production.yml", "config", "--format", "json"], {
+    env: { PATH: process.env.PATH, API_DATABASE_URL: "api", ADMIN_DATABASE_URL: "admin",
+      WORKER_DATABASE_URL: "worker", MANAGER_DATABASE_URL: "manager", MIGRATOR_DATABASE_URL: "migrator",
+      APP_ORIGIN: "http://example.test", WHATSAPP_LINK_CODE_KEY: "example", DEEPSEEK_API_KEY: "example",
+      BAILEYS_KMS_VERSION: "1", BAILEYS_KMS_KEY: "example" }, stdout: "pipe", stderr: "pipe",
+  });
+  const [stdout, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  expect(code).toBe(0);
+  const { services } = JSON.parse(stdout);
+  for (const name of ["agendia-api-runtime", "agendia-web", "agendia-message-worker", "agendia-whatsapp-manager"]) {
+    const test: string[] = services[name].healthcheck?.test ?? [];
+    expect(test.slice(0, 2)).toEqual(["CMD", "bun"]); // The images ship bun but no curl or wget.
+  }
+  expect(services["agendia-db-migrate"].healthcheck).toBeUndefined();
+});

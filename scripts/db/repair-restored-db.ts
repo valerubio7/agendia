@@ -551,6 +551,8 @@ export async function repairRestoredDatabase(
     const expectedIndex = indexSnapshot(expected);
     const restoredIndex = indexSnapshot(restored);
     assertSameObjects(expectedIndex, restoredIndex);
+    // Cancel first: a later failure must not leave restored work runnable while the probe is true.
+    const cancelled = await cancelPendingWork(sql);
     const ownersRepaired = await apply(sql, ownerStatements(expectedIndex, restoredIndex));
     const afterOwners = indexSnapshot(await snapshotPublic(sql));
     const grantsRepaired = await apply(sql, aclStatements(expectedIndex, afterOwners));
@@ -567,7 +569,6 @@ export async function repairRestoredDatabase(
         .map((type) => typeOwnerStatement(type, PGBOSS_OWNER)),
     ];
     const pgbossRepaired = await apply(sql, pgbossStatements);
-    const cancelled = await cancelPendingWork(sql);
     await verify(sql, expected);
     return {
       referenceDatabase: referenceName,
