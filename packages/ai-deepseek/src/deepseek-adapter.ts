@@ -1,6 +1,6 @@
-import { AI_SYSTEM_INSTRUCTIONS, ToolConversationRequestSchema, ToolAgentMessageSchema, TOOL_CONVERSATION_LIMITS } from "@agendia/domain";
+import { ToolConversationRequestSchema, ToolAgentMessageSchema, TOOL_CONVERSATION_LIMITS } from "@agendia/domain";
 import type { ConversationToolCall, ToolConversationProvider, ToolConversationRequest, ToolConversationResult } from "@agendia/domain";
-import type { AiGenerateRequest, AiGenerateResult, AiProvider, ConversationSummarizer, ConversationSummaryContent, ConversationSummaryRequest } from "@agendia/domain";
+import type { ConversationSummarizer, ConversationSummaryContent, ConversationSummaryRequest } from "@agendia/domain";
 
 export const DEEPSEEK_CONNECT_TIMEOUT_MS = 5_000;
 export const DEEPSEEK_TOTAL_TIMEOUT_MS = 30_000;
@@ -8,33 +8,6 @@ export const DEEPSEEK_TOTAL_TIMEOUT_MS = 30_000;
 export type AiProviderErrorCode = "timeout" | "rate_limited" | "provider_unavailable" | "invalid_response" | "invalid_request";
 export class AiProviderError extends Error {
   constructor(public readonly code: AiProviderErrorCode) { super(`AI provider failed: ${code}`); }
-}
-
-interface DeepSeekRequestBody {
-  model: string;
-  messages: Array<{ role: "system" | "user"; content: string }>;
-  max_tokens: number;
-  tools?: never;
-}
-
-function delimited(label: string, value: unknown): string {
-  return `--- ${label} ---\n${JSON.stringify(value)}\n--- FIN ${label} ---`;
-}
-
-export function buildDeepSeekRequest(request: AiGenerateRequest, model = "deepseek-chat"): DeepSeekRequestBody {
-  return {
-    model,
-    messages: [
-      { role: "system", content: AI_SYSTEM_INSTRUCTIONS },
-      { role: "user", content: [
-        delimited("INSTRUCCIONES DEL AGENTE", request.agent),
-        delimited("INFORMACIÓN DEL NEGOCIO", request.business),
-        delimited("HISTORIAL DE CONVERSACIÓN", request.context),
-        delimited("MENSAJE ACTUAL DEL CLIENTE", request.message),
-      ].join("\n") },
-    ],
-    max_tokens: Math.max(1, Math.ceil(request.maxOutputCharacters / 4)),
-  };
 }
 
 type Fetcher = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -209,7 +182,7 @@ function parseToolResponse(payload: unknown, request: ValidToolRequest, usedIds:
   };
 }
 
-export class DeepSeekAdapter implements AiProvider, ToolConversationProvider {
+export class DeepSeekAdapter implements ToolConversationProvider {
   private readonly fetcher: Fetcher;
   constructor(private readonly options: AdapterOptions) { this.fetcher = options.fetcher ?? fetch; }
 
@@ -227,23 +200,6 @@ export class DeepSeekAdapter implements AiProvider, ToolConversationProvider {
     try { return parseToolResponse(payload, input, usedIds); }
     catch { throw new AiProviderError("invalid_response"); }
   }
-
-  async generate(request: AiGenerateRequest): Promise<AiGenerateResult> {
-    try {
-      const payload = await completion(this.options, this.fetcher, buildDeepSeekRequest(request, this.options.model));
-      const text = payload.choices?.[0]?.message?.content;
-      if (typeof text !== "string" || text.trim().length === 0 || text.length > request.maxOutputCharacters) throw new AiProviderError("invalid_response");
-      return {
-        text: text.trim(),
-        providerId: typeof payload.id === "string" ? payload.id : "deepseek-unknown",
-        usageTokens: typeof payload.usage?.total_tokens === "number" ? payload.usage.total_tokens : 0,
-      };
-    } catch (error) {
-      if (error instanceof AiProviderError) throw error;
-      throw new AiProviderError("invalid_response");
-    }
-  }
-
 }
 
 const summaryKeys=(value:unknown):value is ConversationSummaryContent=>{

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createRuntimePools, tenantContext } from "@agendia/db";
-import type { AiProvider, ToolConversationProvider } from "@agendia/domain";
+import type { ToolConversationProvider } from "@agendia/domain";
 import { PostgresInboundHandler, type InboundWhatsAppEvent } from "../../apps/whatsapp-manager/src/inbound.ts";
 import { PostgresWhatsAppManager } from "../../apps/whatsapp-manager/src/connection.ts";
 import { PostgresOutboundDispatcher } from "../../apps/whatsapp-manager/src/outbound.ts";
@@ -42,8 +42,8 @@ async function setup(agent = true, status = "active", state = "CONNECTED") {
   }
   return { business, connection, session, ownership, event, messages, jobs, due };
 }
-const mockAgent = (converse: ToolConversationProvider["converse"]): AiProvider & ToolConversationProvider => ({
-  generate: async () => { throw new Error("Unexpected legacy generation"); }, converse,
+const mockAgent = (converse: ToolConversationProvider["converse"]): ToolConversationProvider => ({
+  converse,
 });
 function deferred() {
   let resolve!: () => void;

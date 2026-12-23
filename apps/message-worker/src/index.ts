@@ -1,7 +1,7 @@
 import { PgBoss } from "pg-boss";
 import { containQueueErrors, createRuntimePools } from "@agendia/db";
 import { DeepSeekAdapter, DeepSeekSummarizer } from "@agendia/ai-deepseek";
-import type { AiProvider } from "@agendia/domain";
+import type { ToolConversationProvider } from "@agendia/domain";
 import {
   PostgresAiJobProcessor,
   PostgresSummaryJobProcessor,
@@ -9,12 +9,15 @@ import {
   type PostgresSummaryJob,
 } from "./jobs/ai-job.ts";
 
+/** Parallel AI jobs per process. Each one holds a pooled transaction during the
+ * provider call (postgres.js default pool is 10); advisory locks use separate sessions. */
+const AI_LOCAL_CONCURRENCY = 4;
 export const serviceName = "message-worker" as const;
 export * from "./jobs/ai-job.ts";
 export * from "./agent/adapters/agenda.ts";
 export const createMessageWorker = (
   pools: ReturnType<typeof createRuntimePools>,
-  provider: AiProvider,
+  provider: ToolConversationProvider,
 ) => new PostgresAiJobProcessor(pools, provider);
 export async function startMessageWorker(
   env: NodeJS.ProcessEnv = process.env,
@@ -47,7 +50,7 @@ export async function startMessageWorker(
   await boss.work<PostgresSummaryJob>("conversation-summary", async ([job]) => {
     if (job) await summaryWorker.process(job.data);
   });
-  await boss.work<PostgresAiJob>("ai-generate", async ([job]) => {
+  await boss.work<PostgresAiJob, void, { includeMetadata: true; localConcurrency: number }>("ai-generate", { includeMetadata: true, localConcurrency: AI_LOCAL_CONCURRENCY }, async ([job]) => {
     if (!job) return;
     try {
       const plan = await worker.planSummary(job.data);
@@ -66,7 +69,7 @@ export async function startMessageWorker(
         }),
       );
     }
-    await worker.process(job.data);
+    await worker.process(job.data, job);
   });
   return {
     boss,

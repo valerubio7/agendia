@@ -99,43 +99,6 @@ export function explicitCustomerNames(text: string): string | null {
   const name = /^(?:mi nombre es|me llamo)\s+([\p{L}][\p{L}\p{M}'’ -]*)$/iu.exec(text.trim())?.[1];
   return name && name.length <= 100 ? name : null;
 }
-export function explicitCancel(text: string): boolean {
-  return /^(?:(?:quiero|necesito|por favor)\s+)?(?:cancelar|cancela|cancelá|cancelo|anular|anulá)(?:\s|[.!]|$)/iu.test(text.trim());
-}
-export function explicitChange(text: string): boolean {
-  return structuralChangeIntent(text) !== undefined;
-}
-export function structuralChangeIntent(text: string): "temporal" | "service" | "resource" | undefined {
-  const request = /^(?:(?:quiero|necesito|por favor)\s+)?(cambiar|cambia|cambiá|reprogramar|reprogramá|mover|mové|pasar)(?:\s|[.!]|$)(.*)$/u.exec(plain(text));
-  if (!request || explicitNotes(text) !== undefined) return undefined;
-  const target = request[2]!.trim().replace(/^(?:(?:para|de|el|la|mi|un|una|a|las|los)\s+)*/u, "");
-  if (/^(?:cambiar|cambia|cambiá)$/u.test(request[1]!)) {
-    if (/^servicio\b/u.test(target)) return "service";
-    if (/^recurso\b/u.test(target)) return "resource";
-    if (/^(?:día|dia|fecha|hora|horario)\b/u.test(target)) return "temporal";
-  } else if (!target || /^(?:turno|cita|día|dia|fecha|hora|horario|hoy|mañana|pasado mañana|domingo|lunes|martes|miércoles|jueves|viernes|sábado|[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}:[0-9]{2})(?:\b|$)/u.test(target)) {
-    return "temporal";
-  }
-  return undefined;
-}
-export function customerChangeChoice(text: string, kind: "service" | "resource",
-  catalog: readonly { id: string; name: string }[], pending: boolean): string | undefined {
-  const field = kind === "service" ? "servicio" : "recurso";
-  const directive = new RegExp(`^(?:(?:quiero|necesito|por favor)\\s+)?(?:cambiar|cambia|cambiá)\\s+(?:(?:de|el|la|mi)\\s+)*${field}(?:\\s+del\\s+turno)?\\s+(?:a|por|con)\\s+(.+)$`, "u");
-  const value = plain(text).replace(/[.!]$/, "");
-  const match = directive.exec(value);
-  if (!match && (!pending || explicitNotes(text) !== undefined
-    || /^(?:(?:quiero|necesito|por favor)\s+)?(?:cambiar|cambia|cambiá|reprogramar|reprogramá|mover|mové|pasar|cancelar|cancelá|anular|agregar|borrar|quitar|nota|mi nombre|me llamo|no|ayer|antes|el modelo|el cliente)\b/u.test(value))) return undefined;
-  const target = match?.[1] ?? value;
-  if (!target) return undefined;
-  const matches = catalog.filter(item => plain(item.name) === target);
-  return matches.length === 1 ? matches[0]!.id : undefined;
-}
-export function explicitNotes(text: string): string | null | undefined {
-  if (/^\s*(?:borrar|quitar)\s+(?:la\s+)?nota[.!]?\s*$/iu.test(text)) return null;
-  const match = /^\s*(?:nota|agregar nota|cambiar nota)\s*:\s*([^\u0000]*)$/iu.exec(text);
-  return match ? match[1]!.trim() : undefined;
-}
 export function explicitPreference(text: string, resourceName: string | null): boolean {
   if (resourceName === null) return /^(?:sin preferencia|quitar preferencia)[.!]?$/iu.test(text.trim());
   // Exact expression; a quoted history, resource mentions or model inference are insufficient.
@@ -179,46 +142,4 @@ export function customerTemporalSelection(text: string, now: string): { date?: s
   const time = /(?:^|\s)([01]?[0-9]|2[0-3]):([0-5][0-9])(?:\s|[.,!]|$)/u.exec(text);
   if (time) selected.time = `${time[1]!.padStart(2, "0")}:${time[2]}`;
   return selected;
-}
-export function customerSelectedStart(date: string | undefined, time: string | undefined): string | null {
-  if (!date || !time || parseCalendarDateMs(date) === undefined || !/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/u.test(time)) return null;
-  return `${date}T${time}:00-03:00`;
-}
-/** A pending dialogue admits bounded answers, not every future customer message.
- * Unrelated text can use the legacy provider without deleting the durable quote.
- * These hints route only; they never authorize names, confirmation or mutations.
- */
-export function isAgendaDialogueFollowup(text: string, dialogue: AgendaDialogue): boolean {
-  if (dialogue.quote && explicitQuoteConfirmation(text)) return true;
-  if (dialogue.quote && dialogue.awaitingNames) {
-    if (explicitCustomerNames(text)) return true;
-    // Keep malformed short name answers in the deterministic name prompt. Questions,
-    // phones and arbitrary prose are not name authority and need not capture the chat.
-    if (/^[\p{L}\p{M}'’-]+(?:\s+[\p{L}\p{M}'’-]+){0,5}[.!]?$/u.test(text.trim())) return true;
-  }
-  const awaiting = dialogue.awaiting ?? [];
-  if (!awaiting.length && !dialogue.quote) return false;
-  const value = plain(text);
-  const dateAnswer = /^(?:(?:el|para|para el)\s+)?(?:hoy|mañana|pasado mañana|domingo|lunes|martes|miércoles|jueves|viernes|sábado|[0-9]{4}-[0-9]{2}-[0-9]{2})(?:\s+(?:a las|a la|a)\s+[0-9]{1,2}:[0-9]{2})?[.!]?$/u;
-  const timeAnswer = /^(?:(?:a las|a la|a)\s+)?(?:[01]?[0-9]|2[0-3]):[0-5][0-9][.!]?$/u;
-  if (dateAnswer.test(value) || timeAnswer.test(value)) return true;
-  if (awaiting.includes("appointment") && /^[0-9a-f-]{36}$/iu.test(value)) return true;
-  if (awaiting.some(field => field === "service" || field === "resource"))
-    return /^[\p{L}'’-]+(?:\s+[\p{L}'’-]+){0,3}[.!]?$/u.test(text.trim());
-  return false;
-}
-export function agendaTime(instant: string): string {
-  return new Date(Date.parse(instant) - 3 * 60 * 60 * 1000).toISOString().slice(11, 16);
-}
-export function quoteText(quote: AgendaQuote): string {
-  const t = quote.terms;
-  return `${quote.kind === "book" ? "Reserva propuesta" : "Cambio propuesto"}: ${t.serviceName}, ${argentinaDate(quote.startsAt)} a las ${agendaTime(quote.startsAt)}, ${t.durationMinutes} minutos, ARS ${t.priceArs}. Respondé «confirmo» para guardar. Todavía no está guardado.`;
-}
-export function missingFieldText(fields: readonly string[]): string {
-  const prompts: Record<string, string> = {
-    service: "¿Qué servicio querés?", date: "¿Para qué día?", time: "¿A qué hora?",
-    resource: "No reconocí el recurso solicitado. ¿Cuál querés?",
-    appointment: "¿Qué turno querés modificar?", name: "Decime tu nombre.",
-  };
-  return fields.map(field => prompts[field]).filter(Boolean).join(" ");
 }

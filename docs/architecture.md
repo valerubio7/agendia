@@ -104,7 +104,7 @@ El resumen ayuda a recordar qué se habló, pero no demuestra que exista un turn
 
 ### Conversar, validar y terminar
 
-El [runtime del agente](../apps/message-worker/src/agent/runtime.ts) consulta al modelo y atiende sus pedidos de herramientas. Los argumentos se validan y las operaciones comprueban permisos, titularidad y condiciones actuales. Cada resultado vuelve a la conversación como información, rechazo, aclaración o acción provisional; solo el guardado final confirma los cambios.
+El [runtime del agente](../apps/message-worker/src/agent/runtime.ts) consulta al modelo y atiende sus pedidos de herramientas. Los argumentos se validan y las operaciones comprueban permisos, titularidad y condiciones actuales. Cada resultado vuelve a la conversación como información, rechazo, aclaración o acción provisional; solo el guardado final confirma los cambios. Cancelar, anotar y fijar preferencia exigen siempre una vinculación (`binding`) con el turno inspeccionado en ese mismo mensaje; el agente no puede cancelar un turno que ya comenzó (eso queda para el personal desde el panel). `owned_appointments` lista solo turnos confirmados futuros, y el resumen de la conversación llega al modelo como notas no verificadas del cliente, no como hechos del negocio.
 
 Una respuesta puede necesitar varias consultas antes de terminar. El backend limita ese trabajo y exige una salida válida; también permite finalizar sin responder, siempre que el silencio no oculte cambios de agenda. Si la sesión falla antes de confirmar, sus cambios de base se revierten. Cerrar o cancelar una sesión no vuelve reversibles las llamadas externas que ya ocurrieron ni detiene instantáneamente todo trabajo en curso.
 
@@ -120,7 +120,7 @@ Esto tiene un costo: el agente mantiene la protección del calendario durante su
 
 **Para las repeticiones**, se reconocen eventos ya recibidos y se comprueba si un trabajo sigue vigente. En el panel, el protocolo de operaciones de turnos guarda un comprobante: repetir la misma operación con la misma clave devuelve su resultado en lugar de crear otro turno. Reutilizar esa clave para otra operación produce conflicto; no es una garantía universal para cualquier petición.
 
-Si una sesión falla antes de confirmar, puede reintentarse dentro de los límites del procesamiento y con una nueva comprobación de vigencia. Si lo incierto es un envío externo, repetirlo a ciegas podría duplicar un mensaje que sí llegó. Cancelar la espera de una solicitud tampoco demuestra que el servidor no la haya completado: **cancelar una solicitud y cancelar un turno son acciones distintas**.
+Si una sesión falla antes de confirmar, puede reintentarse dentro de los límites del procesamiento y con una nueva comprobación de vigencia. Si se agotan los reintentos del trabajo de IA (`retryLimit` 2 del manager), el mensaje pasa a `ai_failed` con su evento técnico y de auditoría en lugar de quedar pendiente; el worker procesa hasta 4 trabajos de IA en paralelo. Si lo incierto es un envío externo, repetirlo a ciegas podría duplicar un mensaje que sí llegó. Cancelar la espera de una solicitud tampoco demuestra que el servidor no la haya completado: **cancelar una solicitud y cancelar un turno son acciones distintas**.
 
 La [unidad de trabajo](../packages/db/src/unit-of-work.ts) reúne los cambios del panel y su comprobante. Para diagnosticar trabajo pendiente o entregas inciertas, el detalle está en [Diagnóstico](operations.md#diagnóstico), no en una promesa de reintentos ilimitados.
 

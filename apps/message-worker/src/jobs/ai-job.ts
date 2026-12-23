@@ -1,5 +1,5 @@
 import {
-  type AiProvider,
+
   hasToolConversationProvider,
   type ToolConversationProvider,
   type ConversationSummarizer,
@@ -40,7 +40,7 @@ export class PostgresAiJobProcessor {
   private readonly conversational: ToolConversationProvider;
   constructor(
     private pools: Pools,
-    provider: AiProvider,
+    provider: ToolConversationProvider,
     private budget = 8_000,
   ) {
     if (!hasToolConversationProvider(provider)) throw new Error("AI job provider requires callable converse");
@@ -76,7 +76,20 @@ export class PostgresAiJobProcessor {
         }
       : null;
   }
-  async process(job: PostgresAiJob): Promise<void> {
+  /** `attempt` is the pg-boss job metadata: on the final attempt a failure is
+   * recorded with `failAi` so the message does not stay `pending` forever. */
+  async process(job: PostgresAiJob, attempt?: { retryCount: number; retryLimit: number }): Promise<void> {
+    try {
+      await this.run(job);
+    } catch (error) {
+      if (attempt && attempt.retryCount >= attempt.retryLimit)
+        await this.pools.worker.run(this.context(job.businessId, job.correlationId),
+          r => r.failAi(job.messageId, job.businessId,
+            error instanceof AiProviderError ? `ai.${error.code}` : "ai.retries_exhausted"));
+      throw error;
+    }
+  }
+  private async run(job: PostgresAiJob): Promise<void> {
     const context = this.context(job.businessId, job.correlationId),
       initial = await this.pools.worker.run(context, (r) =>
         r.loadAiMessage(job.messageId, true),
