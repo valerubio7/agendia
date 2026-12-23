@@ -110,11 +110,16 @@ export class BaileysAuthStore {
 
   async version(connectionId: string, name: string): Promise<number> { return this.repository.records.get(`${connectionId}:${name}`)?.version ?? 0; }
 
-  async rotateKek(connectionId: string): Promise<void> {
-    const current = this.repository.connections.get(connectionId);
-    if (!current) return;
-    const dek = await this.kms.unwrapKey(connectionId, current);
-    this.repository.connections.set(connectionId, { ...(await this.kms.wrapKey(connectionId, dek)), businessId: current.businessId });
+  readMany(businessId: string, connectionId: string, names: string[]): Promise<unknown[]> {
+    return Promise.all(names.map(name => this.read(businessId, connectionId, name)));
+  }
+
+  /** Writes each entry at its current version; a null value deletes the record. */
+  async put(businessId: string, connectionId: string, entries: [name: string, value: unknown][]): Promise<void> {
+    for (const [name, value] of entries) {
+      if (value === null) this.repository.records.delete(`${connectionId}:${name}`);
+      else await this.write(businessId, connectionId, name, value, await this.version(connectionId, name));
+    }
   }
 }
 
@@ -130,20 +135,20 @@ export class EnvironmentKms extends InMemoryKms {
 
 export class PostgresBaileysAuthStore {
   constructor(private readonly pool: RolePool, private readonly context: TenantContext, private readonly kms: KmsPort) {}
-  private async memory(repo: PostgresRepositories, connectionId: string, name: string) {
+  private async memory(repo: PostgresRepositories, connectionId: string, names: string[]) {
     const repository = new InMemoryAuthRecordRepository();
-    const [connection, record] = await Promise.all([
+    const [connection, ...records] = await Promise.all([
       repo.authEnvelope(connectionId),
-      repo.authRecord(connectionId, name),
+      ...names.map(name => repo.authRecord(connectionId, name)),
     ]);
     if (connection) repository.connections.set(connectionId, connection);
-    if (record) repository.records.set(`${connectionId}:${name}`, record);
+    for (const record of records) if (record) repository.records.set(`${connectionId}:${record.name}`, record);
     return { repository, store: new BaileysAuthStore(repository, this.kms) };
   }
   async write(businessId: string, connectionId: string, name: string, value: unknown, expectedVersion: number) {
     return this.pool.run(this.context, async (repo) => {
       await repo.lockAuthConnection(businessId, connectionId);
-      const { repository, store } = await this.memory(repo, connectionId, name);
+      const { repository, store } = await this.memory(repo, connectionId, [name]);
       const initialized = repository.connections.has(connectionId);
       const record = await store.write(businessId, connectionId, name, value, expectedVersion);
       if (!initialized) await repo.saveAuthEnvelope(connectionId, repository.connections.get(connectionId)!);
@@ -151,26 +156,35 @@ export class PostgresBaileysAuthStore {
       return record;
     });
   }
+  /** One transaction: versions are read under the connection lock, so concurrent writers serialize; a null value deletes the record. */
+  async put(businessId: string, connectionId: string, entries: [name: string, value: unknown][]): Promise<void> {
+    await this.pool.run(this.context, async (repo) => {
+      await repo.lockAuthConnection(businessId, connectionId);
+      const { repository, store } = await this.memory(repo, connectionId, entries.map(([name]) => name));
+      let initialized = repository.connections.has(connectionId);
+      for (const [name, value] of entries) {
+        const current = repository.records.get(`${connectionId}:${name}`)?.version ?? 0;
+        if (value === null) {
+          if (current) await repo.deleteAuthRecord(connectionId, name);
+          continue;
+        }
+        const record = await store.write(businessId, connectionId, name, value, current);
+        if (!initialized) {
+          await repo.saveAuthEnvelope(connectionId, repository.connections.get(connectionId)!);
+          initialized = true;
+        }
+        await repo.saveAuthRecord(record);
+      }
+    });
+  }
   async read(businessId: string, connectionId: string, name: string) {
-    return this.pool.run(this.context, async (repo) => (await this.memory(repo, connectionId, name)).store.read(businessId, connectionId, name));
+    return (await this.readMany(businessId, connectionId, [name]))[0] ?? null;
+  }
+  async readMany(businessId: string, connectionId: string, names: string[]): Promise<unknown[]> {
+    return this.pool.run(this.context, async (repo) => {
+      const { store } = await this.memory(repo, connectionId, names);
+      return Promise.all(names.map(name => store.read(businessId, connectionId, name)));
+    });
   }
   async version(connectionId: string, name: string) { return (await this.pool.run(this.context, (repo) => repo.authRecord(connectionId, name)))?.version ?? 0; }
-}
-
-export class ExclusiveSessionLocks {
-  private readonly owners = new Map<string, string>();
-  tryAcquire(connectionId: string, ownerId: string): boolean {
-    const owner = this.owners.get(connectionId);
-    if (owner && owner !== ownerId) return false;
-    this.owners.set(connectionId, ownerId);
-    return true;
-  }
-  release(connectionId: string, ownerId: string): void {
-    if (this.owners.get(connectionId) === ownerId) this.owners.delete(connectionId);
-  }
-}
-
-const SECRET_FIELD = /(qr|credential|key|token|jid|session|ciphertext)/i;
-export function redactBaileysDetails(details: Record<string, unknown>): Record<string, string> {
-  return Object.fromEntries(Object.entries(details).map(([key, value]) => [key, SECRET_FIELD.test(key) ? "[REDACTED]" : String(value)]));
 }

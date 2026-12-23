@@ -9,6 +9,9 @@ export async function recordRuntimeEvent(db: Db, repo: PostgresRepositories, bus
     await db`insert into technical_events(business_id,component,code,severity,safe_details) values(${businessId},${event.source},${event.code},${event.severity},'{}')`;
   await repo.appendRuntimeAudit(businessId, event);
 }
+export function recordTechnicalEvent(db: Db, businessId: string, component: string, code: string, severity: string) {
+  return db`insert into technical_events(business_id,component,code,severity) values(${businessId},${component},${code},${severity})`;
+}
 export function recordInbox(db: Db, businessId: string, source: string, stableKey: string) {
   return db`insert into inbox_events (business_id,source,stable_key) values (${businessId},${source},${stableKey}) on conflict do nothing`;
 }

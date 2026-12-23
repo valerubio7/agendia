@@ -306,6 +306,9 @@ export class PostgresRepositories {
   appendRuntimeAudit(businessId: string | null, event: SafeRuntimeEvent) {
     return events.appendRuntimeAudit(this.db, businessId, event);
   }
+  recordTechnicalEvent(businessId: string, component: string, code: string, severity: "info" | "warning" | "error") {
+    return events.recordTechnicalEvent(this.db, businessId, component, code, severity);
+  }
   async recordRuntimeEvent(businessId: string, event: SafeRuntimeEvent) {
     return events.recordRuntimeEvent(this.db, this, businessId, event);
   }
@@ -405,6 +408,9 @@ export class PostgresRepositories {
     tag: Buffer;
   }) {
     return whatsapp.saveAuthRecord(this.db, value);
+  }
+  async deleteAuthRecord(connectionId: string, name: string) {
+    return whatsapp.deleteAuthRecord(this.db, connectionId, name);
   }
   async claimWhatsAppLink(token: string) {
     return whatsapp.claimWhatsAppLink(this.db, token);

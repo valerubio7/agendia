@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   MIN_RECONNECT_INTERVAL_MS,
   createReconnectThrottle,
+  runGuarded,
 } from "./index.ts";
 
 describe("WhatsApp manager reconnect throttle", () => {
@@ -58,5 +59,35 @@ describe("WhatsApp manager reconnect throttle", () => {
     now = 45_000;
     expect(throttle.tryRun()).toBe(true);
     expect(calls).toBe(2);
+  });
+});
+
+describe("contained background failures (audit S4)", () => {
+  test("a rejecting reconnect run is contained, logged, and still schedules the next attempt", async () => {
+    let now = 0;
+    const logged: unknown[] = [];
+    const unhandled: unknown[] = [];
+    const listener = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", listener);
+    try {
+      const throttle = createReconnectThrottle({
+        intervalMs: 5_000, now: () => now, log: (error) => logged.push(error),
+        run: async () => { throw new Error("db blip"); },
+      });
+      now = MIN_RECONNECT_INTERVAL_MS;
+      expect(throttle.tryRun()).toBe(true);
+      await Bun.sleep(10);
+      expect(unhandled).toEqual([]);
+      expect(logged).toHaveLength(1);
+      expect(throttle.snapshot()).toEqual({ running: false, nextAt: now + 15_000 });
+    } finally { process.off("unhandledRejection", listener); }
+  });
+
+  test("runGuarded contains synchronous throws and rejections from background work", async () => {
+    const logged: string[] = [];
+    runGuarded(() => { throw new Error("sync"); }, (error) => logged.push((error as Error).message));
+    runGuarded(async () => { throw new Error("async"); }, (error) => logged.push((error as Error).message));
+    await Bun.sleep(5);
+    expect(logged.sort()).toEqual(["async", "sync"]);
   });
 });
