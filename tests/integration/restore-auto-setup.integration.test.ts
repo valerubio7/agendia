@@ -79,7 +79,14 @@ test("a healthy start preserves work and a restored database repairs itself befo
 
     // The deployment's setup step detects and repairs the restore before
     // the API and workers can start.
-    const repaired = await runRestoreAwareSetup(migratorUrl(container));
+    // Without the explicit opt-in the setup refuses and leaves all work untouched.
+    await expect(runRestoreAwareSetup(migratorUrl(container), {})).rejects.toThrow("restore suspected");
+    const [untouched] = await migrator<{ outbox: number; command: string; jobs: number }[]>`
+      select (select count(*)::int from outbox_events where published_at is null) outbox,
+        (select state from outbound_commands where text='pending') command,
+        (select count(*)::int from pgboss.job) jobs`;
+    expect(untouched).toEqual({ outbox: 1, command: "pending", jobs: 1 });
+    const repaired = await runRestoreAwareSetup(migratorUrl(container), { AGENDIA_RESTORE_REPAIR: "1" });
     expect(repaired.repaired).toBe(true);
     if (!repaired.repaired) throw new Error("restore was not detected");
     expect(repaired.result.ownersRepaired).toBeGreaterThan(0);
