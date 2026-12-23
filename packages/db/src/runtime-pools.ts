@@ -37,16 +37,22 @@ export class RolePool {
   async reserveAdvisoryLock(
     key: string,
     wait = false,
-  ): Promise<(() => Promise<void>) | null> {
+  ): Promise<((() => Promise<void>) & { lost: Promise<void> }) | null> {
     for (;;) {
       if (this.ending) throw new Error("RolePool is closed");
       if (!this.lockUrl) throw new Error("Advisory locks require a dedicated connection URL");
       // Lifetime locks must not occupy the transaction pool, even when all sockets are live.
-      let disconnected = false;
-      const session = postgres(this.lockUrl, { max: 1, onclose: () => { disconnected = true; } });
+      let disconnected = false, closing = false;
+      const lost = Promise.withResolvers<void>();
+      // Only an unrequested disconnect means the lock is gone while the holder still believes it owns it.
+      const session = postgres(this.lockUrl, { max: 1, onclose: () => {
+        disconnected = true;
+        if (!closing && !this.ending) lost.resolve();
+      } });
       this.lockSessions.add(session);
       let connection: Awaited<ReturnType<Sql["reserve"]>> | undefined;
       const close = async () => {
+        closing = true;
         try {
           if (connection) {
             try { if (!disconnected && !this.ending) await connection.unsafe("reset role"); }
@@ -70,12 +76,12 @@ export class RolePool {
       }
       if (acquired) {
         let released: Promise<void> | undefined;
-        return () => released ??= (async () => {
+        return Object.assign(() => released ??= (async () => {
           try {
             if (disconnected || this.ending) throw new Error("Advisory lock connection closed");
             await connection!`select pg_advisory_unlock(hashtextextended(${key},0))`;
           } finally { await close(); }
-        })();
+        })(), { lost: lost.promise });
       }
       await close();
       if (!wait) return null;

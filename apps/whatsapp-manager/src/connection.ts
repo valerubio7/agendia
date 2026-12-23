@@ -11,7 +11,8 @@ export type BaileysLifecycleEvent =
   | { type: "open"; linkedNumber: string }
   | { type: "transient-close" }
   | { type: "logout" }
-  | { type: "corrupt" };
+  | { type: "corrupt" }
+  | { type: "inbound-failed" };
 
 export interface WhatsAppGateway {
   connect(
@@ -23,6 +24,7 @@ export interface WhatsAppGateway {
 }
 
 type Pools = ReturnType<typeof createRuntimePools>;
+const RESTART_CONCURRENCY = 5;
 type Lease = { closed: Promise<void>; close(): void };
 export class PostgresWhatsAppManager {
   private readonly active = new Map<
@@ -120,11 +122,13 @@ export class PostgresWhatsAppManager {
           (event) => this.onInbound(event, ownership),
           connection.sessionPublicId,
         );
-      } catch {
+      } catch (error) {
+        // Only unreadable credentials are terminal; anything else stays restorable.
+        const corrupt = error instanceof Error && error.message === "authentication record corrupt";
         await this.pools.manager.run(context, async (repo) => {
           if (!await repo.lockWhatsAppOwnership(id!, ownership)) return;
           // Keep the admission pending on a failed connect, so restart can resume it.
-          await repo.setWhatsAppState(id!, "ERROR", new Date(now));
+          await repo.setWhatsAppState(id!, corrupt ? "ERROR" : "RECONNECTING", new Date(now));
           if (link.token) await repo.invalidateLinkCode(id!, link.token);
           await repo.recordRuntimeEvent(businessId, {
             code: "whatsapp.connection_failed",
@@ -143,16 +147,24 @@ export class PostgresWhatsAppManager {
       if (command) await this.pools.manager.run(context, repo =>
         repo.completeWhatsAppLink(command.command_id, command.claim, ownership));
       if (lease) {
-        let heartbeatWork = Promise.resolve<unknown>(undefined);
+        let heartbeatWork = Promise.resolve<unknown>(undefined), superseded = false;
         const heartbeat = setInterval(() => {
           heartbeatWork = heartbeatWork
-            .then(() =>
-              this.pools.manager.run(context, (repo) =>
+            .then(async () => {
+              if (superseded) return;
+              const updated = await this.pools.manager.run(context, (repo) =>
                 repo.heartbeatWhatsApp(id!, this.ownerId, new Date(), ownership),
-              ),
-            )
+              );
+              // No row left for our ownership token: another manager took over, so stop this socket.
+              if (updated.count === 0) {
+                superseded = true;
+                lease!.close();
+              }
+            })
             .catch(() => undefined);
         }, this.heartbeatMs);
+        // The lock session died: another manager may now acquire the session.
+        void release.lost?.then(() => lease!.close());
         const done = lease.closed.finally(async () => {
           clearInterval(heartbeat);
           this.active.delete(id!);
@@ -189,6 +201,8 @@ export class PostgresWhatsAppManager {
   ) {
     return this.pools.manager.run(context, async (repo) => {
       if (!await repo.lockWhatsAppOwnership(id, ownership)) return;
+      if (event.type === "inbound-failed")
+        return repo.recordTechnicalEvent(businessId, "whatsapp-manager", "whatsapp.inbound_failed", "error");
       if (event.type === "qr") {
         const token = randomUUID();
         link.token = token;
@@ -267,12 +281,18 @@ export class PostgresWhatsAppManager {
   }
   async restart(now = Date.now()): Promise<string[]> {
     const rows = await this.pools.manager.run(undefined, (repo) =>
-        repo.restorableWhatsApp(),
-      ),
-      started: string[] = [];
-    for (const row of rows)
-      if (await this.start(row.business_id, row.id, now)) started.push(row.id);
-    return started;
+      repo.restorableWhatsApp(),
+    );
+    const results = new Array<boolean>(rows.length);
+    let next = 0;
+    // Bounded, so one slow connect does not hold up the rest and a large fleet does not open all at once.
+    await Promise.all(
+      Array.from({ length: Math.min(RESTART_CONCURRENCY, rows.length) }, async () => {
+        for (let i = next++; i < rows.length; i = next++)
+          results[i] = await this.start(rows[i]!.business_id, rows[i]!.id, now);
+      }),
+    );
+    return rows.filter((_, i) => results[i]).map(row => row.id);
   }
   async stop(): Promise<void> {
     const active = [...this.active.values()];

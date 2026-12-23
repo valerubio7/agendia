@@ -196,10 +196,7 @@ async function loadVoice(audio: proto.Message.IAudioMessage): Promise<Uint8Array
 
 export class BaileysAuthStateAdapter {
   constructor(
-    private readonly store: Pick<
-      BaileysAuthStore,
-      "read" | "write" | "version"
-    >,
+    private readonly store: Pick<BaileysAuthStore, "read" | "readMany" | "put">,
   ) {}
   private revive(value: unknown) {
     return JSON.parse(JSON.stringify(value), BufferJSON.reviver);
@@ -224,38 +221,24 @@ export class BaileysAuthStateAdapter {
         ids: string[],
       ) => {
         const result: Partial<Record<string, SignalDataTypeMap[T]>> = {};
-        for (const id of ids) {
-          const value = this.revive(
-            await this.store.read(businessId, connectionId, `${type}:${id}`),
-          );
+        const values = await this.store.readMany(businessId, connectionId, ids.map(id => `${type}:${id}`));
+        ids.forEach((id, index) => {
+          const value = this.revive(values[index]);
           if (value != null) result[id] = value;
-        }
+        });
         return result as Record<string, SignalDataTypeMap[T]>;
       },
       set: async (data: SignalDataSet) => {
-        for (const [type, values] of Object.entries(data))
-          for (const [id, value] of Object.entries(values ?? {})) {
-            const name = `${type}:${id}`;
-            await this.store.write(
-              businessId,
-              connectionId,
-              name,
-              this.persistable(value),
-              await this.store.version(connectionId, name),
-            );
-          }
+        // A null value is Baileys' delete signal: drop the record instead of storing "null".
+        await this.store.put(businessId, connectionId, Object.entries(data).flatMap(([type, values]) =>
+          Object.entries(values ?? {}).map(([id, value]): [string, unknown] =>
+            [`${type}:${id}`, value == null ? null : this.persistable(value)])));
       },
     };
     return {
       state: { creds, keys },
       saveCreds: async () => {
-        await this.store.write(
-          businessId,
-          connectionId,
-          "creds",
-          this.persistable(creds),
-          await this.store.version(connectionId, "creds"),
-        );
+        await this.store.put(businessId, connectionId, [["creds", this.persistable(creds)]]);
       },
     };
   }
@@ -273,6 +256,8 @@ export class BaileysGateway {
     private readonly log: (record: Record<string, unknown>) => void = () =>
       undefined,
     defaults: DefaultSocketDependencies = defaultSocketDependencies,
+    // Backoff before each onInbound retry: rides out a DB blip without delaying the chat for long.
+    private readonly inboundRetryDelaysMs: number[] = [250, 1_000, 4_000],
   ) {
     this.sockets = socketFactory ?? defaults.socketFactory;
     this.versionResolver =
@@ -302,16 +287,36 @@ export class BaileysGateway {
     const closed = new Promise<void>((resolve) => {
       close = resolve;
     });
+    // A failed save is transient (the next creds.update retries it); only unreadable credentials are terminal.
     let pendingCreds = Promise.resolve(),
-      authWriteFailed = false;
+      authCorrupt = false,
+      opening: Promise<unknown> | undefined;
+    // Listener errors must never escape into the socket's event emitter; the manager observes its own work promises.
+    const emit = async (event: BaileysLifecycleEvent) => {
+      try { await onEvent(event); } catch { /* handled by the manager's pending work */ }
+    };
     socket.ev.on("creds.update", () => {
       pendingCreds = pendingCreds
         .then(() => auth.saveCreds())
-        .catch(() => {
-          authWriteFailed = true;
-        });
+        .then(
+          () => { authCorrupt = false; },
+          (error) => { authCorrupt = (error as Error | undefined)?.message === "authentication record corrupt"; },
+        );
       return pendingCreds;
     });
+    const deliver = async (event: NormalizedInboundEvent) => {
+      // Voice notes may arrive while the CONNECTED state is still being committed.
+      await opening;
+      for (let attempt = 0; ; attempt++) {
+        try { return await onInbound(event); }
+        catch {
+          const delay = this.inboundRetryDelaysMs[attempt];
+          if (delay === undefined) break;
+          await new Promise(resolve => setTimeout(resolve, delay));
+        }
+      }
+      await emit({ type: "inbound-failed" });
+    };
     const inboundTails = new Map<string, Promise<unknown>>();
     socket.ev.on(
       "messages.upsert",
@@ -331,8 +336,7 @@ export class BaileysGateway {
           }
           const jid = event.remoteJid;
           const next = (inboundTails.get(jid) ?? Promise.resolve())
-            .catch(() => undefined)
-            .then(() => onInbound(event))
+            .then(() => deliver(event))
             .finally(() => {
               if (inboundTails.get(jid) === next) inboundTails.delete(jid);
             });
@@ -343,12 +347,14 @@ export class BaileysGateway {
       },
     );
     socket.ev.on("connection.update", async (update: Update) => {
-      if (update.qr) await onEvent({ type: "qr", value: update.qr });
-      if (update.connection === "open")
-        await onEvent({
+      if (update.qr) await emit({ type: "qr", value: update.qr });
+      if (update.connection === "open") {
+        opening = emit({
           type: "open",
           linkedNumber: socket.user?.id.split(":")[0] ?? "unknown",
         });
+        await opening;
+      }
       if (update.connection !== "close") return;
       this.active.delete(connectionId);
       const candidateStatus = (
@@ -360,14 +366,13 @@ export class BaileysGateway {
           : "unknown";
       await pendingCreds;
       const type =
-        authWriteFailed || statusCode === 500
+        authCorrupt || statusCode === 500
           ? "corrupt"
           : statusCode === 401
             ? "logout"
             : "transient-close";
       this.log({ code: `whatsapp.${type}`, statusCode });
-      await onEvent({ type });
-      close();
+      try { await emit({ type }); } finally { close(); }
     });
     await socket.ready;
     return {

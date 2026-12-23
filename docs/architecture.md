@@ -152,6 +152,8 @@ La vinculación se solicita desde el panel con sesión autorizada y agente activ
 
 Ante un corte temporal, el manager intenta reabrir las sesiones elegibles con las credenciales guardadas. Si WhatsApp cerró la sesión o las credenciales dejaron de ser utilizables, puede hacer falta una nueva vinculación. Reiniciar el proceso no resuelve cualquier problema de acceso.
 
+Un fallo pasajero (base de datos, red, un cierre ordinario) deja la conexión en reconexión y el manager la reintenta; solo las credenciales ilegibles la dejan en error sin reintento. Si el latido de propiedad ya no encuentra la conexión, o se pierde la sesión del bloqueo, el manager cierra su socket. Un segundo pedido de vinculación mientras hay otro pendiente se acepta sin crear un comando nuevo, para que no borre la sesión recién vinculada.
+
 Para evitar que dos managers operen la misma conexión como propietarios actuales, PostgreSQL coordina su control. El envío exige propiedad vigente, negocio activo y conexión disponible. Si otro manager retoma una conexión con un envío a medias, conserva la incertidumbre en vez de asumir que el mensaje no salió. Esto protege el registro del sistema, pero no deshace llamadas de red ni garantiza que un socket anterior haya desaparecido al instante.
 
 El punto de entrada de ese ciclo es el [manager de conexiones](../apps/whatsapp-manager/src/connection.ts). El diagnóstico del canal está en [Operaciones](operations.md#diagnóstico).

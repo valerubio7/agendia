@@ -675,17 +675,8 @@ describe("PostgreSQL-backed Fastify auth, admin and me API", () => {
     const retriedLinkEvents = await database.sql<
       { stable_key: string }[]
     >`select stable_key from outbox_events where business_id=${a.business.id} and topic='whatsapp.link_requested'`;
-    expect(retriedLinkEvents).toHaveLength(2);
-    expect(
-      new Set(retriedLinkEvents.map((event) => event.stable_key)).size,
-    ).toBe(2);
-    expect(
-      retriedLinkEvents.every((event) =>
-        /^whatsapp\.link_requested:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-          event.stable_key,
-        ),
-      ),
-    ).toBe(true);
+    // A repeated request while one is pending is accepted but never queues a second command.
+    expect(retriedLinkEvents).toEqual(firstLinkEvents);
     expect(
       (
         await request("PUT", "/me/agent", {

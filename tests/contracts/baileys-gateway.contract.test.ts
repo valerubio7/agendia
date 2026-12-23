@@ -553,3 +553,98 @@ describe("WhatsAppGateway contract", () => {
     ]);
   });
 });
+
+describe("gateway listener resilience (audit S3, S5, S10)", () => {
+  const chat = "54911@s.whatsapp.net";
+  const upsert = (id: string) => ({ type: "notify", messages: [{ key: { id, remoteJid: chat }, message: { conversation: id } }] });
+  const closeWith = (statusCode: number) => ({
+    connection: "close", lastDisconnect: { error: { output: { statusCode } } },
+  });
+  const gatewayWith = (socket: FakeBaileysSocket, saveCreds: () => Promise<void> = async () => undefined, retryDelays: number[] = [0, 0]) =>
+    new BaileysGateway(
+      async () => ({ state: { creds: {}, keys: {} } as never, saveCreds }),
+      () => socket, () => undefined, undefined, retryDelays,
+    );
+
+  test("one failed saveCreds does not turn the next ordinary close into corrupt", async () => {
+    const socket = new FakeBaileysSocket(), events: string[] = [];
+    let attempts = 0;
+    await gatewayWith(socket, async () => { if (attempts++ === 0) throw new Error("db blip"); })
+      .connect("connection-a", event => { events.push(event.type); });
+    await socket.emit("creds.update", {});
+    await socket.emit("connection.update", closeWith(408));
+    expect(events).toEqual(["transient-close"]);
+  });
+
+  test("credentials that fail as corrupt stay terminal until a later save succeeds", async () => {
+    const socket = new FakeBaileysSocket(), events: string[] = [];
+    await gatewayWith(socket, async () => { throw new Error("authentication record corrupt"); })
+      .connect("connection-a", event => { events.push(event.type); });
+    await socket.emit("creds.update", {});
+    await socket.emit("connection.update", closeWith(408));
+    expect(events).toEqual(["corrupt"]);
+  });
+
+  test("a failing lifecycle handler cannot leave the lease open or reject the listener", async () => {
+    const socket = new FakeBaileysSocket();
+    const lease = await gatewayWith(socket).connect("connection-a", () => { throw new Error("db down"); });
+    await expect(socket.emit("connection.update", closeWith(408))).resolves.toBeUndefined();
+    await lease.closed;
+  });
+
+  test("retries a transiently failing onInbound and never lets the rejection escape", async () => {
+    const socket = new FakeBaileysSocket(), delivered: string[] = [];
+    let calls = 0;
+    await gatewayWith(socket).connect("connection-a", () => undefined, event => {
+      if (calls++ < 2) throw new Error("db blip");
+      delivered.push(event.providerMessageId);
+    });
+    await expect(socket.emit("messages.upsert", upsert("m1"))).resolves.toBeUndefined();
+    expect(delivered).toEqual(["m1"]);
+    expect(calls).toBe(3);
+  });
+
+  test("reports an inbound that still fails after the retries as inbound-failed", async () => {
+    const socket = new FakeBaileysSocket(), events: string[] = [];
+    let calls = 0;
+    await gatewayWith(socket).connect("connection-a", event => { events.push(event.type); }, () => {
+      calls++;
+      throw new Error("db down");
+    });
+    await expect(socket.emit("messages.upsert", upsert("m1"))).resolves.toBeUndefined();
+    expect(calls).toBe(3);
+    expect(events).toEqual(["inbound-failed"]);
+    // The chat queue stays usable for the next message.
+    await expect(socket.emit("messages.upsert", upsert("m2"))).resolves.toBeUndefined();
+    expect(calls).toBe(6);
+  });
+
+  test("holds inbound messages until the open handler has resolved", async () => {
+    const socket = new FakeBaileysSocket(), seen: string[] = [], opened = Promise.withResolvers<void>();
+    socket.user = { id: "549111:1@s.whatsapp.net" };
+    await gatewayWith(socket).connect("connection-a",
+      event => event.type === "open" ? opened.promise : undefined,
+      event => { seen.push(event.providerMessageId); });
+    const open = socket.emit("connection.update", { connection: "open" });
+    const message = socket.emit("messages.upsert", upsert("early"));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(seen).toEqual([]);
+    opened.resolve();
+    await Promise.all([open, message]);
+    expect(seen).toEqual(["early"]);
+  });
+});
+
+describe("Signal key persistence through the auth adapter (audit S16, S27)", () => {
+  test("a null key value deletes the stored record instead of persisting null", async () => {
+    const repository = new InMemoryAuthRecordRepository();
+    const adapter = new BaileysAuthStateAdapter(new BaileysAuthStore(repository, new InMemoryKms({ test: Buffer.alloc(32, 7) }, "test")));
+    const business = "11111111-1111-4111-8111-111111111111";
+    const { state } = await adapter.load(business, "connection-a");
+    await state.keys.set({ "pre-key": { "1": { private: Buffer.from("a"), public: Buffer.from("b") } as never } });
+    expect(repository.records.has("connection-a:pre-key:1")).toBe(true);
+    await state.keys.set({ "pre-key": { "1": null as never } });
+    expect(repository.records.has("connection-a:pre-key:1")).toBe(false);
+    expect(await state.keys.get("pre-key", ["1"])).toEqual({});
+  });
+});
