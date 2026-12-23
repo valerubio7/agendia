@@ -1,4 +1,4 @@
-FROM oven/bun:1.4.0-debian AS dependencies
+FROM oven/bun:1.4.0-debian@sha256:5bb0f9be3a1a36a03e27c9a9dd894a3b1ad26657155c7df4dda771e17bf872ef AS dependencies
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml tsconfig.json ./
 COPY apps/api/package.json ./apps/api/package.json
@@ -25,7 +25,7 @@ ENV AGENDIA_API_ORIGIN=${AGENDIA_API_ORIGIN}
 WORKDIR /app/apps/web
 RUN bun --bun node_modules/next/dist/bin/next build
 
-FROM oven/bun:1.4.0-debian AS runtime
+FROM oven/bun:1.4.0-debian@sha256:5bb0f9be3a1a36a03e27c9a9dd894a3b1ad26657155c7df4dda771e17bf872ef AS runtime
 WORKDIR /app
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1
