@@ -112,7 +112,7 @@
 
 ## Fuera del diccionario
 
-- **`admin_business_status`:** [vista administrativa](../../packages/db/migrations/0007_private_business_purge.sql#L167-L171) que excluye negocios dados de baja.
+- **`admin_business_status`:** [vista administrativa](../../packages/db/migrations/0013_derived_technical_activity.sql) que excluye negocios dados de baja y deriva la última actividad técnica de `technical_events`.
 - **`agendia_production_migrations`:** registro de archivo, checksum y fecha creado por el [migrador](../../scripts/db/db-migrate.ts); no está declarado en las migraciones SQL.
 - **Esquema `pgboss`:** almacenamiento interno de colas mantenido por la biblioteca.
 
