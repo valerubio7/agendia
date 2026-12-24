@@ -2,7 +2,6 @@ import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { AuthService } from "@agendia/auth";
 import type { ConversationSummarizer, ToolConversationProvider } from "@agendia/domain";
 import { makeSafeError, AppointmentRecordSchema, AvailabilitySlotSchema, ManualAppointmentCreateSchema, ManualAppointmentChangeSchema, ManualAppointmentNotesSchema, ManualAppointmentStateSchema, AppointmentOperationKeySchema, AppointmentOperationReceiptSchema } from "@agendia/contracts";
 import {
@@ -27,7 +26,6 @@ import { registerAuthRoutes } from "./routes/auth.ts";
 import { registerAdministrationRoutes } from "./routes/administration.ts";
 import { registerAdminAgentSimulationRoutes } from "./routes/admin-agent-simulation.ts";
 import { createHttpAuth } from "./auth/http-auth.ts";
-import { legacyApi } from "./auth/legacy-api.ts";
 import type { Session } from "./routes/context.ts";
 
 type Pools = ReturnType<typeof createRuntimePools>;
@@ -46,12 +44,14 @@ const credentials = z.object({
   remember: z.boolean().optional(),
 });
 
-export function buildApi(input: AuthService | ApiOptions) {
-  if (input instanceof AuthService) return legacyApi(input);
+export function buildApi(input: ApiOptions) {
   const { pools, expectedOrigin, linkCodeKey } = input;
   const absoluteTtl = input.absoluteTtlMs;
   const idleTtl = input.idleTtlMs ?? 30 * 60_000;
-  const app = Fastify({ logger: false });
+  // Production: Dokploy ingress -> web (Next proxy) -> API, all on private networks and the API
+  // publishes no port. Trust X-Forwarded-For only from private/loopback peers, so a client that reaches
+  // the API from a public address cannot spoof its source IP (req.ip stays the socket peer).
+  const app = Fastify({ logger: false, genReqId: () => randomUUID(), trustProxy: ["loopback", "linklocal", "uniquelocal"] });
   void app.register(cookie);
   const fail = (
     reply: FastifyReply,

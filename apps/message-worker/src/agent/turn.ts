@@ -5,7 +5,7 @@ import { AppointmentError, type PostgresRepositories, type CreateAppointmentInpu
   type AppointmentAvailabilityOption, type CatalogResource, type CatalogService } from "@agendia/db";
 import {
   argentinaDate, nearbyDate, customerTemporalSelection, emptyAgendaDialogue, explicitQuoteConfirmation,
-  explicitCustomerNames, explicitCancel, explicitNotes, explicitPreference, expressedBookingPreference,
+  explicitCustomerNames, explicitPreference, expressedBookingPreference,
   quoteTermsEqual, type AgendaDialogue,
 } from "../../../../packages/domain/src/whatsapp/agenda.ts";
 import { AgentToolSession, canonicalAgentDate, AGENT_CALENDAR_TIME_ZONE, emitAgentDiagnostic,
@@ -93,7 +93,7 @@ function currentDialogue(dialogue: AgendaDialogue) {
     return emptyAgendaDialogue();
   return dialogue;
 }
-type GuardedMutation = Extract<AgentToolCommand, { name: "cancel" | "notes" | "preference" }>;
+type GuardedMutation = Extract<AgentToolCommand, { name: "cancel" }>;
 
 export class AgendaTurn {
   constructor(private clock: () => string, private diagnose?: AgentToolDiagnostics) {}
@@ -244,7 +244,7 @@ export class AgendaTurn {
           || JSON.stringify(dialogue.quote) !== initialQuoteSnapshot || !acceptedBookingMatches(dialogue))
           return { status: "rejected", code: "INVALID_CONFIRMATION_BINDING" };
       }
-      if (command.name === "cancel" && command.arguments.binding) {
+      if (command.name === "cancel") {
         const { appointmentId, binding } = command.arguments;
         if (binding.evidence !== source.raw_text || cancellationReferences.get(appointmentId) !== binding.evidenceReference)
           return { status: "rejected", code: "INVALID_CANCELLATION_BINDING" };
@@ -284,8 +284,8 @@ export class AgendaTurn {
                 ? await this.respond(inner, businessId, source, phone!, draft, null, undefined, undefined, true, bookingNotes)
                 : draft.quote ? proposalReply(draft) : unchanged("MISSING_FIELDS", draft, draft.awaiting ?? ["time"]);
             }
-          } else if ((command.name === "notes" || command.name === "preference") && command.arguments.binding) {
-            const args = command.arguments, binding = args.binding!;
+          } else if (command.name === "notes" || command.name === "preference") {
+            const args = command.arguments, binding = args.binding;
             const member = nameSources.find(row => row.messageId === binding.messageId);
             const ap = await this.owned(inner, businessId, phone!, args.appointmentId);
             if (metadataReferences[command.name].get(ap.id) !== binding.evidenceReference
@@ -313,8 +313,7 @@ export class AgendaTurn {
           } else if (command.name === "prepare_booking" || command.name === "prepare_change") {
             reply = await this.prepareAgentQuote(inner, businessId, source, phone!, draft, command);
           } else {
-            const mutation = command.name === "cancel" || command.name === "notes" || command.name === "preference"
-              ? command : null;
+            const mutation = command.name === "cancel" ? command : null;
             if (quoteWithNewNames && draft.quote && initialQuote) {
               draft.quote.sourceMessageId = initialQuote.sourceMessageId;
               draft.quote.outboundId = initialQuote.outboundId;
@@ -323,8 +322,8 @@ export class AgendaTurn {
             reply = await this.respond(inner, businessId, source, phone!, draft, mutation,
               command.name === "confirm_quote_naturally" ? { sourceMessageId: source.id,
                 quoteSnapshot: quoteWithNewNames ? JSON.stringify(draft.quote) : initialQuoteSnapshot! } : undefined,
-              command.name === "cancel" && command.arguments.binding
-                ? ap => cancellationReference(ap) === command.arguments.binding!.evidenceReference : undefined,
+              command.name === "cancel"
+                ? ap => cancellationReference(ap) === command.arguments.binding.evidenceReference : undefined,
               command.name === "finish_accepted_booking", bookingNotes,
               command.name === "confirm_quote_naturally" && command.arguments.deferForBusinessRequirements === true);
           }
@@ -476,8 +475,9 @@ export class AgendaTurn {
       }
       case "owned_appointments": {
         const client = await repo.findClientByCanonicalPhone(phone!);
-        const appointments = client ? await repo.listAppointments(businessId, { clientId: client.id }) : [];
-        return { status: "data", data: bounded(appointments.filter(ap => ap.client.phone === phone).map(inspectAppointment)) };
+        // Upcoming only: the list is ascending and bounded, so past history must not push these out.
+        const appointments = client ? await repo.listAppointments(businessId, { clientId: client.id, from: this.clock() }) : [];
+        return { status: "data", data: bounded(appointments.filter(ap => ap.client.phone === phone && ap.state === "confirmed").map(inspectAppointment)) };
       }
       case "owned_appointment": return { status: "data", data: inspectAppointment(await this.owned(repo, businessId, phone!, command.arguments.appointmentId)) };
       default: throw new Error("Non-reading tool reached read handler");
@@ -676,31 +676,12 @@ export class AgendaTurn {
       return { reason: "APPOINTMENT_STAGED", dialogue: emptyAgendaDialogue(), saved };
     }
     if (!mutation) return unchanged("NO_CONFIRMATION", dialogue);
-    switch (mutation.name) {
-      case "cancel": {
-        if (!validateCancellation && !explicitCancel(source.raw_text)) return unchanged("CANCELLATION_REQUIRED", dialogue);
-        const ap = await this.owned(repo, businessId, phone, mutation.arguments.appointmentId);
-        // Fresh ownership and snapshot checks are independent of interpreted intent.
-        if (validateCancellation && !validateCancellation(ap)) throw new AppointmentError("CONFIRMATION_REQUIRED");
-        const saved = await repo.transitionAppointment(businessId, ap.id, "cancelled", actionContext(now));
-        return { reason: "CANCELLATION_STAGED", dialogue: emptyAgendaDialogue(), saved };
-      }
-      case "notes": {
-        const notes = explicitNotes(source.raw_text);
-        if (notes === undefined) return unchanged("NOTE_REQUEST_REQUIRED", dialogue);
-        const ap = await this.owned(repo, businessId, phone, mutation.arguments.appointmentId);
-        const saved = await repo.setAppointmentNotes(businessId, ap.id, { notes }, actionContext(now));
-        return { reason: "NOTES_STAGED", dialogue: emptyAgendaDialogue(), saved };
-      }
-      case "preference": {
-        const args = mutation.arguments;
-        const resource = args.resourceId ? await repo.getResource(businessId, args.resourceId) : null;
-        if ((args.resourceId && !resource) || !explicitPreference(source.raw_text, resource?.name ?? null))
-          return unchanged("PREFERENCE_REQUEST_REQUIRED", dialogue);
-        const ap = await this.owned(repo, businessId, phone, args.appointmentId);
-        const saved = await repo.setAgendaPreference(businessId, ap.id, args.resourceId, now);
-        return { reason: "PREFERENCE_STAGED", dialogue: emptyAgendaDialogue(), saved };
-      }
-    }
+    const ap = await this.owned(repo, businessId, phone, mutation.arguments.appointmentId);
+    // Fresh ownership and snapshot checks are independent of interpreted intent.
+    if (!validateCancellation?.(ap)) throw new AppointmentError("CONFIRMATION_REQUIRED");
+    // Customer/AI cancellation stops at the start; staff keep their own policy via the panel.
+    if (Date.parse(now) >= ap.startMs) throw new AppointmentError("STATE_LOCKED");
+    const saved = await repo.transitionAppointment(businessId, ap.id, "cancelled", actionContext(now));
+    return { reason: "CANCELLATION_STAGED", dialogue: emptyAgendaDialogue(), saved };
   }
 }

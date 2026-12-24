@@ -21,6 +21,7 @@ beforeEach(async () => {
   // Only disposable test data: force a fixed-window boundary without a runtime bypass.
   await database.sql`update login_throttle_global set attempts=0, resets_at=clock_timestamp()+interval '1 minute'`;
   await database.sql`update login_throttle_accounts set resets_at=clock_timestamp()-interval '1 second'`;
+  await database.sql`update source_throttle set resets_at=clock_timestamp()-interval '1 second'`;
 });
 afterAll(async () => {
   for (const app of apps ?? []) await app.close();
@@ -28,9 +29,9 @@ afterAll(async () => {
   await secondPools?.end();
   await database?.stop();
 });
-const login = (index: number, email = "known@example.test", origin: string | null = ORIGIN) => apps[index]!.inject({
+const login = (index: number, email = "known@example.test", origin: string | null = ORIGIN, source = `198.51.100.${index + 1}`, remoteAddress?: string) => apps[index]!.inject({
   method: "POST", url: "/auth/login", payload: { email, password: "wrong password but long enough" },
-  headers: { ...(origin ? { origin } : {}), "x-forwarded-for": `198.51.100.${index + 1}` },
+  headers: { ...(origin ? { origin } : {}), "x-forwarded-for": source }, ...(remoteAddress ? { remoteAddress } : {}),
 });
 
 test("two APIs atomically admit only twenty normalized-account attempts despite parallel requests and fake forwarded peers", async () => {
@@ -55,7 +56,7 @@ test("unknown accounts have the same per-account admission and denial contract",
 });
 
 test("parallel arbitrary emails share the global budget and cannot allocate unbounded account rows", async () => {
-  const responses = await Promise.all(Array.from({ length: 126 }, (_, i) => login(i % 2, `unknown-${i}@example.test`)));
+  const responses = await Promise.all(Array.from({ length: 126 }, (_, i) => login(i % 2, `unknown-${i}@example.test`, ORIGIN, `198.51.100.${i + 10}`)));
   expect(responses.filter(r => r.statusCode === 401)).toHaveLength(120);
   expect(responses.filter(r => r.statusCode === 429)).toHaveLength(6);
   expect(await database.sql`select account_hash from login_throttle_accounts where resets_at>clock_timestamp()`).toHaveLength(120);
@@ -103,4 +104,28 @@ test("expired windows reset and indexed cleanup removes at most 128 expired acco
   expect((await database.sql`select indexdef from pg_indexes where indexname='login_throttle_accounts_expiry'`)[0]!.indexdef).toContain("resets_at");
   expect((await database.sql`select has_table_privilege('agendia_runtime','login_throttle_accounts','INSERT,UPDATE,DELETE') permitted`)[0]!.permitted).toBe(false);
   expect((await database.sql`select has_table_privilege('agendia_runtime','login_throttle_global','INSERT,UPDATE,DELETE') permitted`)[0]!.permitted).toBe(false);
+});
+
+test("a source IP exhausts only its own bucket, before the global one; other sources still log in", async () => {
+  const source = "203.0.113.9";
+  const codes = [];
+  for (let i = 0; i < 61; i++) codes.push((await login(0, `flood-${i}@example.test`, ORIGIN, source)).statusCode);
+  expect(codes.filter(code => code === 401)).toHaveLength(60);
+  expect(codes.at(-1)).toBe(429);
+  // The denied attempt charged neither the global budget nor an account row.
+  expect((await database.sql`select attempts from login_throttle_global`)[0]!.attempts).toBe(60);
+  expect(await database.sql`select 1 from login_throttle_accounts where resets_at>clock_timestamp()`).toHaveLength(60);
+  const denied = await login(0, "known@example.test", ORIGIN, source);
+  expect(denied.statusCode).toBe(429);
+  expect(denied.headers["retry-after"]).toBe("900");
+  expect((await database.sql`select attempts from login_throttle_global`)[0]!.attempts).toBe(60);
+  expect((await login(1, "known@example.test", ORIGIN, "203.0.113.10")).statusCode).toBe(401);
+});
+
+test("X-Forwarded-For is ignored when the socket peer is not a trusted private proxy", async () => {
+  const peer = "8.8.8.8";
+  const codes = [];
+  for (let i = 0; i < 61; i++) codes.push((await login(0, `spoof-${i}@example.test`, ORIGIN, `203.0.113.${i + 20}`, peer)).statusCode);
+  expect(codes.filter(code => code === 401)).toHaveLength(60);
+  expect(codes.at(-1)).toBe(429);
 });

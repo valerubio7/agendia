@@ -32,8 +32,6 @@ export function scriptedAgentReply(results: AgentToolResult[], toolName?: string
     text = "Decime tu nombre.";
   } else if (r?.reason === "UNKNOWN_RESOURCE" || r?.code === "UNKNOWN_RESOURCE") text = "No reconocí el recurso solicitado. ¿Cuál querés?";
   else if (r?.reason === "APPOINTMENT_CHANGED") text = "El turno cambió desde la propuesta. Pedí el cambio nuevamente; no se guardó nada.";
-  else if (r?.reason === "CANCELLATION_REQUIRED") text = "Indicá explícitamente si querés cancelar tu turno.";
-  else if (r?.reason === "NOTE_REQUEST_REQUIRED") text = "Escribí «nota: texto» o «borrar nota» para modificar la nota de tu turno.";
   else if (r?.code === "UNVERIFIED_SENDER") text = "No pude verificar tu número. No se guardó ningún cambio.";
   else if (r?.status === "rejected" || r?.status === "clarification") text = "No se guardó ningún cambio. No pude verificar la operación. ¿Podés aclarar qué necesitás?";
   else if (r?.data) {

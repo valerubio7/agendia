@@ -369,8 +369,8 @@ test("contains hostile access and provider failures while preserving isolated re
     expect(JSON.parse(system.providers.deepSeek.calls[calls]!).tools.some((tool: { function: { name: string } }) => tool.function.name === "read_catalog")).toBe(true);
     expect(system.providers.baileys.acks).toHaveLength(0);
   }
-  // Agenda failures escape to the queue; they do not commit a terminal ai.failed message.
-  expect((await system.evidence()).audit.filter(row => row.type === "ai.failed")).toHaveLength(0);
+  // Agenda failures escape to the queue while retries remain; only the exhausted final attempt records ai.failed.
+  expect((await system.evidence()).audit.filter(row => row.type === "ai.failed")).toHaveLength(3);
   void system.providers.deepSeek.configureAgendaTransport("success");
   const recovered = await system.receiveText(tenants[0]!.email, agendaJid, "Consultar servicios");
   // Failed attempts retain the already released deadline: recovery must not need a second release.

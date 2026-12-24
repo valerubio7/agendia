@@ -209,8 +209,9 @@ describe("simulation on PostgreSQL", () => {
     });
     for (const [session, target] of [[run, real.id], [other, id]] as const) {
       expect(await session("Cancelar mi turno", req => {
-        if (req.messages.at(-1)!.role !== "tool") return call("cancel", { appointmentId: target });
-        expect(result(req)).toMatchObject({ status: "rejected", code: "AGENDA_REJECTED", reason: "UNKNOWN_OWNED_ID" });
+        if (req.messages.at(-1)!.role !== "tool") return call("cancel", { appointmentId: target,
+          binding: { evidence: "Cancelar mi turno", evidenceReference: "0".repeat(64) } });
+        expect(result(req)).toMatchObject({ status: "rejected", code: "INVALID_CANCELLATION_BINDING" });
         return reply("No encontré ese turno.");
       })).toEqual({ text: "No encontré ese turno." });
     }

@@ -274,12 +274,12 @@ export class PostgresRepositories {
   async findIdentity(email: string) {
     return identity.findIdentity(this.db, email);
   }
-  admitRegistration() { return registration.admitRegistration(this.db); }
+  admitRegistration(sourceHash: string) { return registration.admitRegistration(this.db, sourceHash); }
   submitRegistration(name: string, email: string, phc: string) { return registration.submitRegistration(this.db, name, email, phc); }
   listRegistrations() { return registration.listRegistrations(this.db); }
   decideRegistration(id: string, approve: boolean) { return registration.decideRegistration(this.db, id, approve); }
-  async admitLogin(accountHash: string): Promise<boolean> {
-    return identity.admitLogin(this.db, accountHash);
+  async admitLogin(accountHash: string, sourceHash: string): Promise<boolean> {
+    return identity.admitLogin(this.db, accountHash, sourceHash);
   }
   async authIdentity(email: string) {
     return identity.authIdentity(this.db, email);
@@ -305,6 +305,9 @@ export class PostgresRepositories {
   }
   appendRuntimeAudit(businessId: string | null, event: SafeRuntimeEvent) {
     return events.appendRuntimeAudit(this.db, businessId, event);
+  }
+  recordTechnicalEvent(businessId: string, component: string, code: string, severity: "info" | "warning" | "error") {
+    return events.recordTechnicalEvent(this.db, businessId, component, code, severity);
   }
   async recordRuntimeEvent(businessId: string, event: SafeRuntimeEvent) {
     return events.recordRuntimeEvent(this.db, this, businessId, event);
@@ -405,6 +408,9 @@ export class PostgresRepositories {
     tag: Buffer;
   }) {
     return whatsapp.saveAuthRecord(this.db, value);
+  }
+  async deleteAuthRecord(connectionId: string, name: string) {
+    return whatsapp.deleteAuthRecord(this.db, connectionId, name);
   }
   async claimWhatsAppLink(token: string) {
     return whatsapp.claimWhatsAppLink(this.db, token);

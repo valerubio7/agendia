@@ -33,10 +33,22 @@ export * from "./outbound.ts";
 
 export const MIN_RECONNECT_INTERVAL_MS = 15_000;
 
+const logBackgroundFailure = () =>
+  console.error(JSON.stringify({ code: "whatsapp.manager.background_failed" }));
+// Background work is fire-and-forget: a DB blip must be logged, never an unhandled rejection.
+export function runGuarded(
+  work: () => unknown,
+  log: (error: unknown) => void = logBackgroundFailure,
+): Promise<void> {
+  // The executor runs `work` synchronously, so a synchronous throw is contained too.
+  return new Promise(resolve => resolve(work())).then(() => undefined, log);
+}
+
 export function createReconnectThrottle(options: {
   run: () => Promise<unknown>;
   intervalMs: number;
   now?: () => number;
+  log?: (error: unknown) => void;
 }) {
   const now = options.now ?? Date.now,
     intervalMs = Math.max(MIN_RECONNECT_INTERVAL_MS, options.intervalMs);
@@ -47,10 +59,13 @@ export function createReconnectThrottle(options: {
     tryRun: () => {
       if (running || now() < nextAt) return false;
       running = true;
-      void options.run().finally(() => {
-        running = false;
-        nextAt = now() + intervalMs;
-      });
+      void options
+        .run()
+        .finally(() => {
+          running = false;
+          nextAt = now() + intervalMs;
+        })
+        .catch(options.log ?? logBackgroundFailure);
       return true;
     },
   };
@@ -113,12 +128,14 @@ export function createProductionWhatsAppManager(
     kms = EnvironmentKms.fromEnv(env),
     linkCodeKey = linkCodeKeyFromEnv(env),
     ownerId = env.WHATSAPP_MANAGER_ID ?? randomUUID(),
-    gateways: BaileysGateway[] = [],
+    gateways = new Map<string, BaileysGateway>(),
     lifecycleLog = createWhatsAppLifecycleLogger();
   const manager = new PostgresWhatsAppManager(
     pools,
     ownerId,
     (businessId) => {
+      const existing = gateways.get(businessId);
+      if (existing) return existing;
       const context = tenantContext({
         businessId,
         actorId: ownerId,
@@ -133,7 +150,7 @@ export function createProductionWhatsAppManager(
           socketFactory,
           lifecycleLog,
         );
-      gateways.push(gateway);
+      gateways.set(businessId, gateway);
       return gateway;
     },
     undefined,
@@ -143,7 +160,7 @@ export function createProductionWhatsAppManager(
   );
   const outboundGateway: OutboundGateway = {
     send: async (command) => {
-      for (const gateway of gateways) {
+      for (const gateway of gateways.values()) {
         const result = await gateway.send(command);
         if (result.outcome === "ack") return result;
       }
@@ -193,7 +210,6 @@ export async function startWhatsAppManager(
     env.GROQ_API_KEY?.trim() ? (bytes) => transcribeVoice(bytes, env.GROQ_API_KEY!) : undefined,
   );
   inbound = messaging.inbound;
-  await runtime.manager.restart();
   await messaging.aiOutbox.dispatchBatch();
   const pollMs = Number(env.WHATSAPP_COMMAND_POLL_MS ?? 1_000),
     reconnect = createReconnectThrottle({
@@ -201,11 +217,13 @@ export async function startWhatsAppManager(
       intervalMs: pollMs,
     });
   const timer = setInterval(() => {
-    void runtime.manager.processNext();
+    void runGuarded(() => runtime.manager.processNext());
     reconnect.tryRun();
-    void messaging.aiOutbox.dispatchBatch();
-    void messaging.outbound.dispatchNext();
+    void runGuarded(() => messaging.aiOutbox.dispatchBatch());
+    void runGuarded(() => messaging.outbound.dispatchNext());
   }, pollMs);
+  // The timer is already running, so commands and outbound keep flowing during the initial restore.
+  await runtime.manager.restart();
   return {
     ...runtime,
     ...messaging,

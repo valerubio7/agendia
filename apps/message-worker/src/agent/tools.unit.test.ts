@@ -81,7 +81,7 @@ describe("agent tool boundary", () => {
   test("native cancellation extends the strict legacy contract with a complete binding, never consent flags", () => {
     const binding = { evidence: "quería cancelar mi turno", evidenceReference: "a".repeat(64) };
     expect(parseAgentTool("cancel", { appointmentId: id, binding })?.name).toBe("cancel");
-    expect(parseAgentTool("cancel", { appointmentId: id })?.name).toBe("cancel");
+    expect(parseAgentTool("cancel", { appointmentId: id })).toBeNull(); // binding is mandatory
     for (const invalid of [{}, { evidence: binding.evidence }, { evidenceReference: binding.evidenceReference },
       { ...binding, evidence: "" }, { ...binding, evidenceReference: "forged" }, { ...binding, confirmed: true }])
       expect(parseAgentTool("cancel", { appointmentId: id, binding: invalid })).toBeNull();
@@ -134,8 +134,8 @@ describe("agent tool boundary", () => {
     expect(parseAgentTool("preference", { ...preference, binding })).toBeNull();
     expect(parseAgentTool("preference", { ...preference, resourceId: null, binding })?.name).toBe("preference");
     expect(parseAgentTool("preference", { ...preference, resourceId: null })).toBeNull();
-    expect(parseAgentTool("notes", { appointmentId: id, notes: null })?.name).toBe("notes");
-    expect(parseAgentTool("preference", { appointmentId: id, resourceId: null })?.name).toBe("preference");
+    expect(parseAgentTool("notes", { appointmentId: id, notes: null })).toBeNull();
+    expect(parseAgentTool("preference", { appointmentId: id, resourceId: null })).toBeNull();
   });
   test("invalid calls never reach trusted handlers", async () => {
     let calls = 0;
@@ -193,7 +193,8 @@ describe("agent tool boundary", () => {
       let executions = 0;
       const session = new AgentToolSession(async () => { executions++; return { status: "staged_action", operation: "cancel", appointment: {} }; },
         undefined, diagnose);
-      expect((await session.execute("cancel", { appointmentId: id })).status).toBe("staged_action");
+      const binding = { evidence: "cancelar", evidenceReference: "a".repeat(64) };
+      expect((await session.execute("cancel", { appointmentId: id, binding })).status).toBe("staged_action");
       expect((await session.execute("availability", {})).status).toBe("rejected");
       session.close();
       await session.drain();

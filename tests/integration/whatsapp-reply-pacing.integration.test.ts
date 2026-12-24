@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import type { AiProvider, ToolConversationProvider } from "@agendia/domain";
+import type { ToolConversationProvider } from "@agendia/domain";
 import { join } from "node:path";
 import { createRuntimePools, tenantContext } from "@agendia/db";
 import { PostgresAiJobProcessor } from "../../apps/message-worker/src/jobs/ai-job.ts";
@@ -100,12 +100,11 @@ describe("current WhatsApp reply pacing", () => {
     const group = await burst();
     let calls = 0;
     const worker = new PostgresAiJobProcessor(pools, {
-      generate: async () => { throw new Error("Unexpected generate"); },
       converse: async () => {
         calls++;
         return { message: { role: "assistant", content: "reply", toolCalls: [] }, providerId: "test", usageTokens: 1 };
       },
-    } as AiProvider & ToolConversationProvider);
+    } as ToolConversationProvider);
     // The superseded opener was published during ingestion; either job can still arrive early.
     expect((await db.sql`select published_at from outbox_events where payload->>'messageId'=${group.opener}`)[0]!.published_at).not.toBeNull();
     for (const messageId of [group.opener, group.latest]) {

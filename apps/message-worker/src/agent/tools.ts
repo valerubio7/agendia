@@ -74,13 +74,13 @@ const schemas = {
   cancel: z.object({ appointmentId: id, binding: z.object({
     evidence: z.string().min(1).max(12000),
     evidenceReference: z.string().regex(/^[a-f0-9]{64}$/u),
-  }).strict().optional() }).strict(),
+  }).strict() }).strict(),
   notes: z.object({ appointmentId: id, notes: z.string().max(2000).nullable(),
-    binding: z.object({ ...memberBinding, start: z.number().int().nonnegative().optional() }).strict().optional(),
-  }).strict().refine(args => !args.binding || (args.notes === null ? args.binding.start === undefined : args.binding.start !== undefined)),
+    binding: z.object({ ...memberBinding, start: z.number().int().nonnegative().optional() }).strict(),
+  }).strict().refine(args => args.notes === null ? args.binding.start === undefined : args.binding.start !== undefined),
   preference: z.object({ appointmentId: id, resourceId: id.nullable(),
-    binding: z.object({ ...memberBinding, resourceReference: z.string().regex(/^[a-f0-9]{64}$/u).optional() }).strict().optional(),
-  }).strict().refine(args => !args.binding || (args.resourceId === null ? args.binding.resourceReference === undefined : args.binding.resourceReference !== undefined)),
+    binding: z.object({ ...memberBinding, resourceReference: z.string().regex(/^[a-f0-9]{64}$/u).optional() }).strict(),
+  }).strict().refine(args => args.resourceId === null ? args.binding.resourceReference === undefined : args.binding.resourceReference !== undefined),
 };
 type ToolName = keyof typeof schemas;
 export type AgentToolCommand = {
@@ -101,9 +101,9 @@ const descriptions: Record<ToolName, string> = {
   confirm_quote_naturally: "Interpret clear explicit acceptance of the exact delivered pending quote. Copy the COMPLETE current message as evidence and its runtime naturalConfirmation bindings. For a new booking, provide bookingNotes from bookingNoteSources as literal messageId/value/start spans for current relevant customer details; omit obsolete or ambiguous details. If business requirements remain, set deferForBusinessRequirements true to retain acceptance without booking. Never invoke for ambiguity, hypotheticals, negation or changed conditions: clarify or prepare a fresh quote instead. Backend verifies evidence authenticity and quote context, NOT consent semantics; interpretation can be wrong. Effects remain staged until session commit.",
   finish_accepted_booking: "Complete a previously accepted delivered booking only after all mandatory business requirements and notices are satisfied. Copy the COMPLETE current message and the current retainedBookingConfirmation bindings. Supply relevant bookingNotes from literal bookingNoteSources spans. Never invoke if the customer withdrew consent, changed conditions, or intent is ambiguous. Binding proves context, NOT semantic consent or business-requirement compliance; interpretation can be wrong. Effects remain staged until session commit.",
   clear_pending: "Discard the pending draft/quote when the customer changes their mind. Never cancels or changes a saved appointment.",
-  cancel: "Cancel a freshly inspected owned appointment for a clear current request or contextual affirmative answer. Copy its cancellationReference into binding.evidenceReference and COMPLETE currentEvidence into binding.evidence. Clarify genuinely ambiguous intent/target; never invoke for negation, hypotheticals or history. Binding verifies current context and target snapshot, NOT consent semantics. Omit binding only for legacy literal cancellation. Effects are staged until session commit.",
-  notes: "Native: binding uses notesReference as evidenceReference, authenticated nameSources messageId/full evidence, and literal UTF-16 start. Null clear omits start. No rewriting. Without binding: legacy guards.",
-  preference: "Native metadata only: binding uses preferenceReference, nameSources messageId/full evidence, and fresh resourceReference for non-null selection. Null clear omits resourceReference. Without binding: legacy guards.",
+  cancel: "Cancel a freshly inspected owned appointment for a clear current request or contextual affirmative answer. Copy its cancellationReference into binding.evidenceReference and COMPLETE currentEvidence into binding.evidence. Clarify genuinely ambiguous intent/target; never invoke for negation, hypotheticals or history. Binding verifies current context and target snapshot, NOT consent semantics. Effects are staged until session commit.",
+  notes: "Binding is required: it uses notesReference as evidenceReference, authenticated nameSources messageId/full evidence, and literal UTF-16 start. Null clear omits start. No rewriting.",
+  preference: "Binding is required: it uses preferenceReference, nameSources messageId/full evidence, and fresh resourceReference for non-null selection. Null clear omits resourceReference.",
 };
 export const agentToolDefinitions: ToolConversationRequest["tools"] = Object.entries(schemas).map(([name, schema]) => ({
   name, description: descriptions[name as ToolName], parameters: z.toJSONSchema(schema) as ToolConversationRequest["tools"][number]["parameters"],

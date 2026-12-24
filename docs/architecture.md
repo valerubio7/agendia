@@ -104,7 +104,7 @@ El resumen ayuda a recordar qué se habló, pero no demuestra que exista un turn
 
 ### Conversar, validar y terminar
 
-El [runtime del agente](../apps/message-worker/src/agent/runtime.ts) consulta al modelo y atiende sus pedidos de herramientas. Los argumentos se validan y las operaciones comprueban permisos, titularidad y condiciones actuales. Cada resultado vuelve a la conversación como información, rechazo, aclaración o acción provisional; solo el guardado final confirma los cambios.
+El [runtime del agente](../apps/message-worker/src/agent/runtime.ts) consulta al modelo y atiende sus pedidos de herramientas. Los argumentos se validan y las operaciones comprueban permisos, titularidad y condiciones actuales. Cada resultado vuelve a la conversación como información, rechazo, aclaración o acción provisional; solo el guardado final confirma los cambios. Cancelar, anotar y fijar preferencia exigen siempre una vinculación (`binding`) con el turno inspeccionado en ese mismo mensaje; el agente no puede cancelar un turno que ya comenzó (eso queda para el personal desde el panel). `owned_appointments` lista solo turnos confirmados futuros, y el resumen de la conversación llega al modelo como notas no verificadas del cliente, no como hechos del negocio.
 
 Una respuesta puede necesitar varias consultas antes de terminar. El backend limita ese trabajo y exige una salida válida; también permite finalizar sin responder, siempre que el silencio no oculte cambios de agenda. Si la sesión falla antes de confirmar, sus cambios de base se revierten. Cerrar o cancelar una sesión no vuelve reversibles las llamadas externas que ya ocurrieron ni detiene instantáneamente todo trabajo en curso.
 
@@ -120,7 +120,7 @@ Esto tiene un costo: el agente mantiene la protección del calendario durante su
 
 **Para las repeticiones**, se reconocen eventos ya recibidos y se comprueba si un trabajo sigue vigente. En el panel, el protocolo de operaciones de turnos guarda un comprobante: repetir la misma operación con la misma clave devuelve su resultado en lugar de crear otro turno. Reutilizar esa clave para otra operación produce conflicto; no es una garantía universal para cualquier petición.
 
-Si una sesión falla antes de confirmar, puede reintentarse dentro de los límites del procesamiento y con una nueva comprobación de vigencia. Si lo incierto es un envío externo, repetirlo a ciegas podría duplicar un mensaje que sí llegó. Cancelar la espera de una solicitud tampoco demuestra que el servidor no la haya completado: **cancelar una solicitud y cancelar un turno son acciones distintas**.
+Si una sesión falla antes de confirmar, puede reintentarse dentro de los límites del procesamiento y con una nueva comprobación de vigencia. Si se agotan los reintentos del trabajo de IA (`retryLimit` 2 del manager), el mensaje pasa a `ai_failed` con su evento técnico y de auditoría en lugar de quedar pendiente; el worker procesa hasta 4 trabajos de IA en paralelo. Si lo incierto es un envío externo, repetirlo a ciegas podría duplicar un mensaje que sí llegó. Cancelar la espera de una solicitud tampoco demuestra que el servidor no la haya completado: **cancelar una solicitud y cancelar un turno son acciones distintas**.
 
 La [unidad de trabajo](../packages/db/src/unit-of-work.ts) reúne los cambios del panel y su comprobante. Para diagnosticar trabajo pendiente o entregas inciertas, el detalle está en [Diagnóstico](operations.md#diagnóstico), no en una promesa de reintentos ilimitados.
 
@@ -152,6 +152,8 @@ La vinculación se solicita desde el panel con sesión autorizada y agente activ
 
 Ante un corte temporal, el manager intenta reabrir las sesiones elegibles con las credenciales guardadas. Si WhatsApp cerró la sesión o las credenciales dejaron de ser utilizables, puede hacer falta una nueva vinculación. Reiniciar el proceso no resuelve cualquier problema de acceso.
 
+Un fallo pasajero (base de datos, red, un cierre ordinario) deja la conexión en reconexión y el manager la reintenta; solo las credenciales ilegibles la dejan en error sin reintento. Si el latido de propiedad ya no encuentra la conexión, o se pierde la sesión del bloqueo, el manager cierra su socket. Un segundo pedido de vinculación mientras hay otro pendiente se acepta sin crear un comando nuevo, para que no borre la sesión recién vinculada.
+
 Para evitar que dos managers operen la misma conexión como propietarios actuales, PostgreSQL coordina su control. El envío exige propiedad vigente, negocio activo y conexión disponible. Si otro manager retoma una conexión con un envío a medias, conserva la incertidumbre en vez de asumir que el mensaje no salió. Esto protege el registro del sistema, pero no deshace llamadas de red ni garantiza que un socket anterior haya desaparecido al instante.
 
 El punto de entrada de ese ciclo es el [manager de conexiones](../apps/whatsapp-manager/src/connection.ts). El diagnóstico del canal está en [Operaciones](operations.md#diagnóstico).
@@ -164,7 +166,9 @@ El [Compose de producción](../compose.production.yml) despliega los cuatro proc
 
 Web y API se comunican por una red interna. El navegador usa `/api` en el dominio del panel y Next lo dirige a la API, sin exigir exposición pública directa de esta. El destino interno se incorpora al construir la web: cambiar solo el entorno de una imagen ya construida no reconstruye ese camino. El ingreso HTTPS se configura en Dokploy; Compose no crea PostgreSQL ni publica puertos al host.
 
-El setup aplica y valida migraciones. Si detecta la pérdida de permisos característica de un restore nativo de Dokploy, repara esos permisos y cancela trabajo pendiente restaurado antes de habilitar nuevos consumidores. Es una preparación privilegiada y temporal, no un servicio de negocio; los runtimes usan conexiones de base con capacidades acotadas, no el acceso del migrador.
+**IP de origen y límites de ingreso.** La API confía en `X-Forwarded-For` solo si el par TCP es una dirección privada o de loopback (`trustProxy` con `loopback`, `linklocal`, `uniquelocal`): la cadena es ingreso de Dokploy → web (proxy de Next) → API, todas redes privadas, y la API no publica puertos. Un cliente que llegue a la API desde una dirección pública no puede falsificar su IP. Cada IP tiene su propio cupo (60 intentos de ingreso y 20 solicitudes de alta por minuto) que se comprueba antes de los presupuestos globales. Un contenedor ya dentro de la red privada sí podría falsificar la cabecera; ese actor queda fuera del modelo de amenazas. El alta responde siempre **202**, exista o no el correo, para no revelar cuentas.
+
+El setup aplica y valida migraciones. Si detecta la pérdida de permisos característica de un restore nativo de Dokploy, falla salvo que se ejecute con `AGENDIA_RESTORE_REPAIR=1`; con esa variable cancela el trabajo pendiente restaurado y repara esos permisos antes de habilitar nuevos consumidores. Es una preparación privilegiada y temporal, no un servicio de negocio; los runtimes usan conexiones de base con capacidades acotadas, no el acceso del migrador.
 
 **Esta puerta ordena el arranque, no acredita salud.** La web no espera a la API ni al setup, por lo que verla arrancar no demuestra que todo funcione. El setup tampoco ejecuta el restore, detecta cualquier problema de base o detiene versiones antiguas que ya estén trabajando.
 

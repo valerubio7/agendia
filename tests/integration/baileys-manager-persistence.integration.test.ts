@@ -279,7 +279,6 @@ describe("persistent PostgreSQL Baileys manager", () => {
 
   test("contains a secret-bearing gateway connect rejection and projects failure activity", async () => {
     const secret = "provider-token-never-persist";
-    await database.sql`update businesses set last_technical_activity_at=null where id=${A}`;
     await pools.manager.run(context, async (repo) => {
       await repo.setWhatsAppState(CONNECTION, "LINK_REQUIRED", new Date());
       await repo.enqueueOutbox(
@@ -312,7 +311,7 @@ describe("persistent PostgreSQL Baileys manager", () => {
     const activity = (
       await database.sql<
         { last_technical_activity_at: Date }[]
-      >`select last_technical_activity_at from businesses where id=${A}`
+      >`select last_technical_activity_at from admin_business_status where id=${A}`
     )[0]!.last_technical_activity_at;
     expect(activity.getTime()).toBe(evidence.at(-1)!.occurred_at.getTime());
     await pools.manager.run(context, (repo) =>

@@ -52,8 +52,27 @@ class VoiceAdmissionRejected extends Error {
   constructor(readonly outcome: InboundOutcome) { super(outcome); }
 }
 
+// Caps paid transcription per sender: a few notes per hour cover real use, a flood does not run up the bill.
+const MAX_TRANSCRIPTIONS_PER_JID = 5;
+const TRANSCRIPTION_WINDOW_MS = 60 * 60_000;
+
 export class PostgresInboundHandler {
+  private readonly transcriptions = new Map<string, number[]>();
   constructor(private pools: Pools, private transcribe?: (bytes: Uint8Array) => Promise<string | null>) {}
+
+  private admitTranscription(jid: string): boolean {
+    const now = Date.now();
+    // Forget senders whose window expired, so the map stays bounded by recent senders.
+    for (const [key, times] of this.transcriptions)
+      if (now - times[times.length - 1]! >= TRANSCRIPTION_WINDOW_MS) this.transcriptions.delete(key);
+    const recent = (this.transcriptions.get(jid) ?? []).filter(at => now - at < TRANSCRIPTION_WINDOW_MS);
+    if (recent.length >= MAX_TRANSCRIPTIONS_PER_JID) {
+      this.transcriptions.set(jid, recent);
+      return false;
+    }
+    this.transcriptions.set(jid, [...recent, now]);
+    return true;
+  }
 
   async recoverVoice(sessionPublicId: string, ownership: string): Promise<void> {
     const route = await this.pools.manager.run(undefined, r => r.routeSession(sessionPublicId));
@@ -110,18 +129,26 @@ export class PostgresInboundHandler {
       if (!stored) return { outcome: "duplicate" };
       if (loadVoice && lease && stored.messageId) {
         const source = { ...lease, messageId: stored.messageId, connectionId: route.connection_id };
-        let text: string | null = null;
-        if (this.transcribe) {
-          const bytes = await Promise.resolve().then(loadVoice).catch(() => null);
-          if (bytes?.byteLength) {
-            const eligible = await this.pools.manager.run(context, r => r.finishVoice(source));
-            if (eligible !== "accepted") return { outcome: eligible };
-            try { text = (await this.transcribe(bytes))?.trim() || null; }
-            catch { /* The worker asks for a resend without involving the agent. */ }
+        try {
+          let text: string | null = null;
+          if (this.transcribe) {
+            const bytes = await Promise.resolve().then(loadVoice).catch(() => null);
+            if (bytes?.byteLength) {
+              const eligible = await this.pools.manager.run(context, r => r.finishVoice(source));
+              if (eligible !== "accepted") return { outcome: eligible };
+              if (this.admitTranscription(event.remoteJid)) {
+                try { text = (await this.transcribe(bytes))?.trim() || null; }
+                catch { /* The worker asks for a resend without involving the agent. */ }
+              }
+            }
           }
+          const finished = await this.pools.manager.run(context, r => r.finishVoice(source, text));
+          if (finished !== "accepted") return { outcome: finished };
+        } catch (error) {
+          // Do not leave the stored note pending until the next open; one best-effort retry, then surface the cause.
+          await this.pools.manager.run(context, r => r.finishVoice(source, null)).catch(() => undefined);
+          throw error;
         }
-        const finished = await this.pools.manager.run(context, r => r.finishVoice(source, text));
-        if (finished !== "accepted") return { outcome: finished };
       }
       if (stored.generatedEcho) return { outcome: "generated_echo" };
       if (outcome !== "accepted" && outcome !== "accepted_business") return { outcome };

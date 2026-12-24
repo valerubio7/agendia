@@ -85,6 +85,7 @@
 | <a name="login_throttle_global"></a>[`login_throttle_global`](../../packages/db/migrations/0000_base.sql#L463-L468) | Contador de una sola fila: 120 intentos de ingreso por minuto. | Compartido por todas las cuentas; se aplica antes de verificar la contraseña. |
 | <a name="login_throttle_accounts"></a>[`login_throttle_accounts`](../../packages/db/migrations/0000_base.sql#L469-L474) | Hasta 20 intentos cada 15 min por hash del correo normalizado. | No guarda el correo. La admisión limpia vencidos en lotes, no necesariamente al vencer. |
 | <a name="registration_throttle"></a>[`registration_throttle`](../../packages/db/migrations/0004_registration.sql#L1-L3) | Contador de una sola fila: 30 solicitudes de alta por minuto. | Es independiente del presupuesto de inicio de sesión. |
+| <a name="source_throttle"></a>[`source_throttle`](../../packages/db/migrations/0012_source_throttle.sql) | Por IP de origen (hash): 60 intentos de ingreso y 20 solicitudes de alta por minuto. | Se comprueba **antes** de los presupuestos globales: una IP agotada no gasta el presupuesto de nadie más. No guarda la IP. |
 
 **Cambios de esquema:** [0003 · Inactividad de sesión](../../packages/db/migrations/0003_session_idle_ttl.sql), [0007 · Baja de negocio](../../packages/db/migrations/0007_private_business_purge.sql) y [0008 · Código SQL al rechazar cambios de negocio](../../packages/db/migrations/0008_ownership_sqlstate.sql).
 
@@ -103,7 +104,7 @@
 | Tabla · DDL | Qué guarda | Relación o límite |
 | --- | --- | --- |
 | <a name="audit_events"></a>[`audit_events`](../../packages/db/migrations/0000_base.sql#L75-L93) | Historial con secuencia y hashes, por negocio o plataforma (`business_id` nulo). | Un trigger impide editar o borrar filas. Se conserva tras la baja y puede contener datos personales. |
-| <a name="technical_events"></a>[`technical_events`](../../packages/db/migrations/0000_base.sql#L94-L103) | Diagnóstico por negocio: componente, código, severidad y `safe_details`. | Al insertar se actualiza `last_technical_activity_at` del negocio. `safe_details` no filtra secretos automáticamente. |
+| <a name="technical_events"></a>[`technical_events`](../../packages/db/migrations/0000_base.sql#L94-L103) | Diagnóstico por negocio: componente, código, severidad y `safe_details`. | La última actividad técnica se deriva en lectura (`max(occurred_at)` en la vista `admin_business_status`); no hay trigger, así que insertar no bloquea la fila del negocio. `safe_details` no filtra secretos automáticamente. |
 | <a name="outbox_events"></a>[`outbox_events`](../../packages/db/migrations/0000_base.sql#L104-L121) | Trabajo pendiente guardado en la misma transacción, con clave estable por negocio, reclamo y reintentos. | `published_at` cierra la publicación o marca el descarte de trabajo superado; no acredita entrega por WhatsApp. |
 | <a name="inbox_events"></a>[`inbox_events`](../../packages/db/migrations/0000_base.sql#L122-L130) | Claves de deduplicación por negocio, origen y entrada. | El cuerpo del mensaje está en [`messages`](#messages), no acá. |
 
@@ -111,7 +112,7 @@
 
 ## Fuera del diccionario
 
-- **`admin_business_status`:** [vista administrativa](../../packages/db/migrations/0007_private_business_purge.sql#L167-L171) que excluye negocios dados de baja.
+- **`admin_business_status`:** [vista administrativa](../../packages/db/migrations/0013_derived_technical_activity.sql) que excluye negocios dados de baja y deriva la última actividad técnica de `technical_events`.
 - **`agendia_production_migrations`:** registro de archivo, checksum y fecha creado por el [migrador](../../scripts/db/db-migrate.ts); no está declarado en las migraciones SQL.
 - **Esquema `pgboss`:** almacenamiento interno de colas mantenido por la biblioteca.
 

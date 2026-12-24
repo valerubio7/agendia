@@ -24,7 +24,8 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await app?.close(); await pools?.end(); await database?.stop(); });
 
-const register = (email: string, overrides = {}) => app.inject({ method: "POST", url: "/auth/register", headers: { origin }, payload: { name: "My business", email, password, ...overrides } });
+let sourceCounter = 0;
+const register = (email: string, overrides = {}, source = `10.1.0.${++sourceCounter}`) => app.inject({ method: "POST", url: "/auth/register", headers: { origin, "x-forwarded-for": source }, payload: { name: "My business", email, password, ...overrides } });
 const login = (email: string) => app.inject({ method: "POST", url: "/auth/login", headers: { origin }, payload: { email, password } });
 const list = () => app.inject({ method: "GET", url: "/admin/registrations", headers: { cookie: admin.cookie } });
 const decide = (id: string, decision: "approve" | "reject", authenticated = true) => app.inject({ method: "POST", url: `/admin/registrations/${id}/${decision}`, headers: authenticated ? { origin, cookie: admin.cookie, "x-csrf-token": admin.csrf } : { origin } });
@@ -131,13 +132,17 @@ test("registration validates origin and input; administrative manual creation is
 
 test("duplicate pending and existing account registrations cannot replace credentials", async () => {
   expect((await register("duplicate@example.test")).statusCode).toBe(202);
-  expect((await register("DUPLICATE@example.test", { password: "another secure password" })).statusCode).toBe(409);
-  expect((await register("admin@example.test", { password: "another secure password" })).statusCode).toBe(409);
+  const accepted = await register("DUPLICATE@example.test", { password: "another secure password" });
+  expect(accepted.statusCode).toBe(202);
+  expect(JSON.parse(accepted.body)).toEqual({ pending: true });
+  expect((await register("admin@example.test", { password: "another secure password" })).statusCode).toBe(202);
+  expect(await database.sql`select 1 from pending_registrations where email='admin@example.test'`).toHaveLength(0);
+  expect((await database.sql`select count(*)::int n from auth_identities where normalized_email='admin@example.test'`)[0]!.n).toBe(1);
   const rows = (await list()).json() as { id: string; email: string }[];
   const matches = rows.filter(row => row.email === "duplicate@example.test");
   expect(matches).toHaveLength(1);
   expect((await decide(matches[0]!.id, "approve")).statusCode).toBe(200);
-  expect((await register("duplicate@example.test", { password: "another secure password" })).statusCode).toBe(409);
+  expect((await register("duplicate@example.test", { password: "another secure password" })).statusCode).toBe(202);
   expect((await login("duplicate@example.test")).statusCode).toBe(200);
   expect((await app.inject({ method: "POST", url: "/auth/admin/login", headers: { origin }, payload: { email: "admin@example.test", password } })).statusCode).toBe(200);
 });
@@ -221,8 +226,20 @@ test("approval conflict leaves an existing identity and request intact", async (
 
 test("concurrent duplicate registrations yield only one pending request", async () => {
   const results = await Promise.all([register("parallel@example.test"), register("PARALLEL@example.test")]);
-  expect(results.map(result => result.statusCode).sort()).toEqual([202, 409]);
+  expect(results.map(result => result.statusCode).sort()).toEqual([202, 202]);
   expect(((await list()).json() as { email: string }[]).filter(row => row.email === "parallel@example.test")).toHaveLength(1);
+});
+
+test("a source IP exhausts its own registration bucket without spending the global one", async () => {
+  await database.sql`update registration_throttle set attempts=0,resets_at=clock_timestamp()+interval '1 minute'`;
+  const source = "203.0.113.77";
+  const codes: number[] = [];
+  for (let i = 0; i < 21; i++) codes.push((await register(`ip-${i}@example.test`, {}, source)).statusCode);
+  expect(codes.filter(code => code === 202)).toHaveLength(20);
+  expect(codes.at(-1)).toBe(429);
+  expect((await database.sql`select attempts from registration_throttle`)[0]!.attempts).toBe(20);
+  expect((await register("other-ip@example.test", {}, "203.0.113.78")).statusCode).toBe(202);
+  await database.sql`update registration_throttle set attempts=0,resets_at=clock_timestamp()`;
 });
 
 test("registration input bounds and separate pre-hash admission preserve login", async () => {

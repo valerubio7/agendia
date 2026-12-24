@@ -32,13 +32,21 @@ export type RestoreAwareSetupResult =
 // Runs on every deployment and application start, before the API and workers.
 // A healthy database only applies pending migrations. A database restored by
 // Dokploy is repaired in place: owners and capability grants are rebuilt and
-// restored pending work is cancelled before any consumer can process it.
+// restored pending work is cancelled before any consumer can process it, but
+// only with AGENDIA_RESTORE_REPAIR=1; otherwise the deployment fails.
 export async function runRestoreAwareSetup(
   url: string | undefined = process.env.DATABASE_URL,
+  env: Record<string, string | undefined> = process.env,
 ): Promise<RestoreAwareSetupResult> {
   if (!url?.trim()) throw new MigrationHistoryError("DATABASE_URL is required");
   await migrateDevelopmentDatabase(url);
   if (!(await needsRestoreRepair(url))) return { repaired: false };
+  // The probe can also be true on an ordinary deploy (e.g. a revoked grant); cancelling live work is opt-in.
+  if (env.AGENDIA_RESTORE_REPAIR !== "1")
+    throw new MigrationHistoryError(
+      "Database restore suspected: capability grants are missing. Repair cancels all pending outbox events, " +
+        "outbound commands and queued jobs; rerun the setup with AGENDIA_RESTORE_REPAIR=1 only after a Dokploy restore.",
+    );
   return { repaired: true, result: await repairRestoredDatabase(url) };
 }
 

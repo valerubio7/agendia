@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createRuntimePools, tenantContext, type StoredAppointment } from "@agendia/db";
-import { ToolAgentMessageSchema, type WeeklySchedule, type AiProvider, type ToolConversationProvider, type ToolConversationRequest } from "@agendia/domain";
+import { ToolAgentMessageSchema, type WeeklySchedule, type ToolConversationProvider, type ToolConversationRequest } from "@agendia/domain";
 import { normalizeBaileysMessage } from "../../packages/whatsapp-baileys/src/baileys-gateway.ts";
 import { PostgresInboundHandler } from "../../apps/whatsapp-manager/src/inbound.ts";
 import { PostgresWhatsAppAgenda } from "../../apps/message-worker/src/agent/adapters/agenda.ts";
@@ -31,10 +31,6 @@ interface Fixture {
   otherService: string;
   now: string;
   command: AgentToolCommand;
-  textCalls: number;
-  provider: {
-    generate(): Promise<{ text: string; providerId: string; usageTokens: number }>;
-  };
   agenda: PostgresWhatsAppAgenda;
 }
 interface Turn { messageId: string; outboundId: string; text: string }
@@ -68,7 +64,7 @@ async function fixture(): Promise<Fixture> {
   const h = {
     business: randomUUID(), connection: randomUUID(), session: randomUUID(),
     service: randomUUID(), resource: randomUUID(), alternate: randomUUID(), otherService: randomUUID(),
-    now: "2035-04-01T08:00:00-03:00", textCalls: 0,
+    now: "2035-04-01T08:00:00-03:00",
     command: { name: "read_catalog", arguments: {} } as AgentToolCommand,
   } as Fixture;
   const schedule: WeeklySchedule = Object.fromEntries([0, 1, 2, 3, 4, 5, 6]
@@ -88,9 +84,6 @@ async function fixture(): Promise<Fixture> {
       await db.sql`insert into resource_services(business_id,resource_id,service_id) values(${h.business},${resource},${service})`;
     }
   }
-  h.provider = {
-    generate: async () => { h.textCalls++; return { text: "Tu turno quedó confirmado por el modelo", providerId: "injected", usageTokens: 1 }; },
-  };
   h.agenda = new PostgresWhatsAppAgenda(pools, () => h.now);
   return h;
 }
@@ -121,6 +114,17 @@ async function turn(h: Fixture, text: string, command: AgentToolCommand = { name
   options: Parameters<typeof receive>[2] = {}): Promise<Turn> {
   const id = await receive(h, text, options);
   await processScript(h, id, [command]);
+  return output(h, id);
+}
+/** Native cancel: inspect the owned appointment, then cancel with its reference as the model must. */
+async function cancelTurn(h: Fixture, text: string, appointmentId: string, options: Parameters<typeof receive>[2] = {}): Promise<Turn> {
+  const id = await receive(h, text, options);
+  const outcome = await h.agenda.withAgentSession(job(h, id), async session => {
+    const read = await session.execute("owned_appointment", { appointmentId });
+    const evidenceReference = read.status === "data" ? (read.data as { cancellationReference: string }).cancellationReference : "0".repeat(64);
+    return scriptedAgentReply([await session.execute("cancel", { appointmentId, binding: { evidence: session.context.message, evidenceReference } })]);
+  });
+  expect(outcome.status).toBe("committed");
   return output(h, id);
 }
 async function processScript(h: Fixture, id: string, commands: AgentToolCommand[]) {
@@ -163,10 +167,8 @@ async function factoryTurn(h: Fixture, text: string,
   statuses: AgentToolResult["status"][],
   final: string | ((results: AgentToolResult[]) => string)): Promise<Turn> {
   const id = await receive(h, text);
-  const priorTextCalls = h.textCalls;
-  let rounds = 0, generationCalls = 0, failure: unknown;
-  const provider: AiProvider & ToolConversationProvider = {
-    generate: async () => { generationCalls++; throw new Error("Native factory must not generate"); },
+  let rounds = 0, failure: unknown;
+  const provider: ToolConversationProvider = {
     converse: async request => {
       try {
         expect(request.tools.some(tool => tool.name === "confirm_quote_naturally")).toBe(true);
@@ -195,8 +197,6 @@ async function factoryTurn(h: Fixture, text: string,
   expect(rounds).toBe(2);
   await worker.process(job(h, id));
   expect(rounds).toBe(2);
-  expect(generationCalls).toBe(0);
-  expect(h.textCalls).toBe(priorTextCalls);
   const receipts = await db.sql`select message_id from whatsapp_agenda_receipts where message_id=${id}`;
   expect(receipts).toHaveLength(1);
   expect(await db.sql`select outbound_id from outbound_commands where business_id=${h.business} and source_message_id=${id}`).toHaveLength(1);
@@ -642,8 +642,7 @@ describe("standalone sender-scoped WhatsApp agenda persistence", () => {
       const h = await fixture();
       const id = await receive(h, "quiero un turno");
       let calls = 0;
-      const provider: AiProvider & ToolConversationProvider = {
-        generate: async () => { throw new Error("No legacy generation"); },
+      const provider: ToolConversationProvider = {
         converse: async () => {
           calls++;
           return { message: { role: "assistant", content, toolCalls: [] }, providerId: "proof-script", usageTokens: 0 };
@@ -942,29 +941,14 @@ describe("standalone sender-scoped WhatsApp agenda persistence", () => {
     const h = await fixture();
     const appointment = await booked(h);
     await db.sql`update clients set phone='+14155552671' where id=${appointment.client.id}`;
-    const denied = await turn(h, "Cancelar mi turno", { name: "cancel", arguments: { appointmentId: appointment.id } });
+    const denied = await cancelTurn(h, "Cancelar mi turno", appointment.id);
     expect(denied.text).toContain("No se guardó");
     expect((await appointments(h))[0]!.state).toBe("confirmed");
     const listed = await turn(h, "Consultar turnos", { name: "owned_appointments", arguments: {} });
     expect(listed.text).toContain("No tenés turnos");
   });
 
-  test("notes use explicit customer text and cancellation has no start cutoff", async () => {
-    const h = await fixture();
-    const appointment = await booked(h);
-    const modelOnly = await turn(h, "Consultar nota", { name: "notes", arguments: { appointmentId: appointment.id, notes: "invented" } });
-    expect(modelOnly.text).toContain("Escribí");
-    expect((await appointments(h))[0]!.notes).toBeNull();
-    h.now = "2035-04-02T10:30:00-03:00";
-    await turn(h, "nota: voy con mi hija", { name: "notes", arguments: { appointmentId: appointment.id, notes: "rewritten by model" } });
-    expect((await appointments(h))[0]!.notes).toBe("voy con mi hija");
-    const cancelled = await turn(h, "Cancelar mi turno", { name: "cancel", arguments: { appointmentId: appointment.id } });
-    expect(cancelled.text).toContain("Cancelación guardada");
-    expect((await appointments(h))[0]!.state).toBe("cancelled");
-    const finalNotes = await turn(h, "nota: reopen", { name: "notes", arguments: { appointmentId: appointment.id, notes: "reopen" } });
-    expect(finalNotes.text).toContain("No se guardó");
-    expect((await appointments(h))[0]!.notes).toBe("voy con mi hija");
-  });
+  // S7_MARKER
 
   test("native mismatched operations may disclose proposals but cannot authorize structural saves", async () => {
     const h = await fixture();
@@ -982,15 +966,9 @@ describe("standalone sender-scoped WhatsApp agenda persistence", () => {
     const pendingNotes = await turn(h, "Cambiar nota: el 2035-04-02 a las 11:00", proposal);
     expect((await appointments(h))[0]).toEqual(appointment);
     await changeEvidence(h, pendingNotes, false);
-    const notes = await turn(h, "Cambiar nota: llegaré tarde", { name: "notes", arguments: {
-      appointmentId: appointment.id, notes: "model rewrite",
-    } });
-    expect(notes.text).toBe("Nota guardada.");
-    expect((await appointments(h))[0]!.notes).toBe("llegaré tarde");
-    expect((await appointments(h))[0]!.terms).toEqual(appointment.terms);
+    await turn(h, "Dejá eso", { name: "clear_pending", arguments: {} });
     const changed = await changeSaved(h, "Cambiar recurso a Beatriz", proposal);
     expect((await appointments(h))[0]!.terms.resourceId).toBe(h.alternate);
-    expect((await appointments(h))[0]!.notes).toBe("llegaré tarde");
     await changeEvidence(h, changed, true);
   });
 
@@ -1215,26 +1193,6 @@ describe("standalone sender-scoped WhatsApp agenda persistence", () => {
     expect((await appointments(h))[0]).toEqual(appointment);
   });
 
-  test("explicit preference metadata survives manual reassignment and suspended catalog", async () => {
-    const h = await fixture();
-    const appointment = await booked(h);
-    await db.sql`update resources set status='suspended' where id=${h.alternate}`;
-    const arbitrary = await turn(h, "Consultar preferencia", { name: "preference", arguments: { appointmentId: appointment.id, resourceId: h.alternate } });
-    expect(arbitrary.text).toContain("No se guardó");
-    const expressed = await turn(h, "Prefiero Beatriz", { name: "preference", arguments: { appointmentId: appointment.id, resourceId: h.alternate } });
-    expect(expressed.text).toContain("Preferencia guardada");
-    const current = (await appointments(h))[0]!;
-    expect(current.terms).toEqual(appointment.terms);
-    expect(current.startsAt).toBe(appointment.startsAt);
-    expect(current.customerResourcePreference).toBe(h.alternate);
-    await db.sql`update appointments set resource_id=${h.resource} where id=${appointment.id}`;
-    expect((await appointments(h))[0]!.customerResourcePreference).toBe(h.alternate);
-    h.now = startsAt;
-    const started = await turn(h, "Sin preferencia", { name: "preference", arguments: { appointmentId: appointment.id, resourceId: null } });
-    expect(started.text).toContain("No se guardó");
-    expect((await appointments(h))[0]!.customerResourcePreference).toBe(h.alternate);
-  });
-
   test("same-day alternatives precede nearby dates and missing fields avoid routine resource prompts", async () => {
     const h = await fixture();
     const missing = await factoryTurn(h, "Reservar turno", [{ name: "read_catalog", arguments: {} }], ["data"], "¿Para qué día?");
@@ -1340,16 +1298,13 @@ describe("standalone sender-scoped WhatsApp agenda persistence", () => {
     const own = await booked(a);
     const foreign = await booked(b);
     for (const target of [own.id, foreign.id]) {
-      const denied = await turn(a, "Cancelar mi turno", { name: "cancel", arguments: { appointmentId: target } }, {
+      const denied = await cancelTurn(a, "Cancelar mi turno", target, {
         remoteJid: otherPn, alternate: "987654321@lid",
       });
       expect(denied.text).toContain("No se guardó");
     }
     expect((await appointments(a))[0]!.state).toBe("confirmed");
     expect((await appointments(b))[0]!.state).toBe("confirmed");
-    const negated = await turn(a, "No quiero cancelar el turno", { name: "cancel", arguments: { appointmentId: own.id } });
-    expect(negated.text).toContain("Indicá explícitamente");
-    expect((await appointments(a))[0]!.state).toBe("confirmed");
   });
 
   test("explicit booking preference is persisted but unknown expressed resources are clarified", async () => {
@@ -1396,15 +1351,6 @@ describe("standalone sender-scoped WhatsApp agenda persistence", () => {
     });
     expect(rejected.text).not.toContain("Cambio guardado");
     expect((await appointments(h))[0]).toEqual(appointment);
-    await db.sql`update appointments set state='cancelled' where id=${appointment.id}`;
-    const finalPreference = await turn(h, "Prefiero Beatriz", {
-      name: "preference", arguments: { appointmentId: appointment.id, resourceId: h.alternate },
-    });
-    expect(finalPreference.text).toContain("No se guardó");
-    const current = (await appointments(h))[0]!;
-    expect(current.state).toBe("cancelled");
-    expect(current.customerResourcePreference).toBeNull();
-    expect(current.terms).toEqual(appointment.terms);
   });
 
   test("model attendance, catalog editing and term overrides never reach backend write authority", async () => {
@@ -1804,7 +1750,6 @@ describe("standalone sender-scoped WhatsApp agenda persistence", () => {
       expect(reply.text).toContain(expected);
       expect(reply.text).not.toContain("Foreign street");
       expect(reply.text).not.toContain("te agendé");
-      expect(h.textCalls).toBe(0);
       expect(await counts(h)).toMatchObject({ clients: 0, appointments: 0, effects: 0 });
       expect(await db.sql`select id from audit_events where business_id=${h.business} and event_type='whatsapp.agenda.saved'`).toHaveLength(0);
       expect(await db.sql`select message_id from whatsapp_agenda_receipts where message_id=${reply.messageId}`).toHaveLength(1);
@@ -1844,7 +1789,6 @@ describe("standalone sender-scoped WhatsApp agenda persistence", () => {
       await factoryTurn(h, "dale cambialo", factoryAcceptance, ["staged_action"], "Cambio guardado");
       expect((await appointments(h))[0]!.terms[kind === "service" ? "serviceId" : "resourceId"]).toBe(kind === "service" ? h.otherService : h.alternate);
       expect(await counts(h)).toMatchObject({ clients: 1, appointments: 1, effects: 2 });
-      expect(h.textCalls).toBe(0);
     }
   });
 
@@ -1855,10 +1799,8 @@ describe("standalone sender-scoped WhatsApp agenda persistence", () => {
       return JSON.stringify({ text: "Corte" });
     });
     expect(catalog.text).toContain("Corte");
-    expect(h.textCalls).toBe(0);
     const other = await fixture();
-    expect(() => createMessageWorker(pools, { generate: other.provider.generate })).toThrow("requires callable converse");
-    expect(other.textCalls).toBe(0);
+    expect(() => createMessageWorker(pools, {} as never)).toThrow("requires callable converse");
     expect(await counts(other)).toMatchObject({ clients: 0, appointments: 0, receipts: 0, effects: 0 });
     expect(await db.sql`select outbound_id from outbound_commands where business_id=${other.business}`).toHaveLength(0);
   });

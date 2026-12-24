@@ -1,10 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   BaileysAuthStore,
-  ExclusiveSessionLocks,
   InMemoryAuthRecordRepository,
   InMemoryKms,
-  redactBaileysDetails,
 } from "./auth-store.ts";
 
 describe("encrypted Baileys authentication custody", () => {
@@ -29,19 +27,6 @@ describe("encrypted Baileys authentication custody", () => {
     await expect(store.read("tenant-a", "connection-a", "signal-key")).rejects.toThrow("authentication record corrupt");
   });
 
-  test("rewraps the DEK under a historical KEK without rewriting ciphertext", async () => {
-    const kms = new InMemoryKms({ old: Buffer.alloc(32, 3), next: Buffer.alloc(32, 4) }, "old");
-    const repository = new InMemoryAuthRecordRepository();
-    const store = new BaileysAuthStore(repository, kms);
-    await store.write("tenant-a", "connection-a", "creds", { registered: true }, 0);
-    const ciphertext = Buffer.from(repository.records.get("connection-a:creds")!.ciphertext);
-    kms.currentVersion = "next";
-    await store.rotateKek("connection-a");
-    expect(repository.connections.get("connection-a")?.kekVersion).toBe("next");
-    expect(repository.records.get("connection-a:creds")!.ciphertext).toEqual(ciphertext);
-    expect(await store.read("tenant-a", "connection-a", "creds")).toEqual({ registered: true });
-  });
-
   test("concurrent in-memory first writes share the DEK and same-name writes conflict", async () => {
     const repository = new InMemoryAuthRecordRepository();
     const kms = new InMemoryKms({ current: Buffer.alloc(32, 5) }, "current");
@@ -59,16 +44,5 @@ describe("encrypted Baileys authentication custody", () => {
     ]);
     expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
     expect(String((results.find(result => result.status === "rejected") as PromiseRejectedResult).reason)).toContain("version conflict");
-  });
-
-  test("allows exactly one session owner and redacts credentials, QR and identifiers", () => {
-    const locks = new ExclusiveSessionLocks();
-    expect(locks.tryAcquire("connection-a", "manager-1")).toBe(true);
-    expect(locks.tryAcquire("connection-a", "manager-2")).toBe(false);
-    locks.release("connection-a", "manager-1");
-    expect(locks.tryAcquire("connection-a", "manager-2")).toBe(true);
-    expect(redactBaileysDetails({ qr: "secret", credential: "secret", jid: "549111@s.whatsapp.net", code: "closed" })).toEqual({
-      qr: "[REDACTED]", credential: "[REDACTED]", jid: "[REDACTED]", code: "closed",
-    });
   });
 });

@@ -102,6 +102,9 @@ export async function saveAuthRecord(db: Db, value: {
   const rows = await db`insert into whatsapp_auth_records(business_id,connection_id,record_name,version,ciphertext,nonce,auth_tag) values(${value.businessId},${value.connectionId},${value.name},${value.version},${value.ciphertext},${value.iv},${value.tag}) on conflict(business_id,connection_id,record_name) do update set version=excluded.version,ciphertext=excluded.ciphertext,nonce=excluded.nonce,auth_tag=excluded.auth_tag where whatsapp_auth_records.version=excluded.version-1 returning version`;
   if (!rows.length) throw new Error("authentication record version conflict");
 }
+export function deleteAuthRecord(db: Db, id: string, name: string) {
+  return db`delete from whatsapp_auth_records where connection_id=${id} and record_name=${name}`;
+}
 export async function claimWhatsAppLink(db: Db, token: string) {
   return (
     (

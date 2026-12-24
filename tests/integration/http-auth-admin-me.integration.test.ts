@@ -1,8 +1,8 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { hash, Algorithm } from "@node-rs/argon2";
 import { join } from "node:path";
 import { buildApi } from "../../apps/api/src/app.ts";
-import { createRuntimePools } from "@agendia/db";
+import { createRuntimePools, PostgresRepositories } from "@agendia/db";
 import {
   applyPostgresMigrations,
   startTestPostgres,
@@ -13,8 +13,9 @@ const ORIGIN = "https://panel.agendia.test";
 let database: TestPostgres;
 let pools: ReturnType<typeof createRuntimePools>;
 let app: ReturnType<typeof buildApi>;
+let sourceCounter = 0;
 const request = (
-  method: "GET" | "POST" | "PUT",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   url: string,
   options: {
     cookie?: string;
@@ -28,6 +29,8 @@ const request = (
     url,
     ...(options.body ? { payload: options.body } : {}),
     headers: {
+      // Distinct simulated clients: this file logs in more often than one source IP is admitted.
+      "x-forwarded-for": `10.2.${Math.floor(sourceCounter / 250)}.${sourceCounter++ % 250}`,
       ...(options.cookie ? { cookie: options.cookie } : {}),
       ...(options.csrf ? { "x-csrf-token": options.csrf } : {}),
       ...(options.origin ? { origin: options.origin } : {}),
@@ -82,6 +85,9 @@ afterAll(async () => {
   await database?.stop();
 });
 
+// The per-account login budget (20/15 min) is shared by every admin login in this file.
+let sharedAdminLogin: ReturnType<typeof adminLogin> | undefined;
+const sharedAdmin = () => sharedAdminLogin ??= adminLogin();
 const csrfBootstrapRegression = async () => {
     const auth = await adminLogin();
     const bootstrap = (origin?: string, header = true, cookie = auth.cookie) => app.inject({
@@ -594,6 +600,15 @@ describe("PostgreSQL-backed Fastify auth, admin and me API", () => {
       ).statusCode,
     ).toBe(400);
     expect(
+      (
+        await request("PUT", "/me/business-profile", {
+          ...authA,
+          origin: ORIGIN,
+          body: { ...profile, description: "nul\u0000" },
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
       (await request("GET", "/me/business-profile", authA)).json().description,
     ).toBe("A");
     expect(
@@ -616,6 +631,8 @@ describe("PostgreSQL-backed Fastify auth, admin and me API", () => {
     for (const body of [
       { personality: "stale", tone: "", instructions: "", knowledge: "", rules: "", restrictions: "", active: false, expectedRevision: 1 },
       { style: "incomplete", active: false, expectedRevision: 1 },
+      // PostgreSQL TEXT cannot store NUL: still a validation failure, never a 500.
+      { style: "nul\u0000", businessInstructions: "x", active: false, expectedRevision: 1 },
     ]) {
       expect((await request("PUT", "/me/agent", { ...authA, origin: ORIGIN, body })).statusCode).toBe(400);
       expect((await request("GET", "/me/agent", authA)).json()).toEqual(savedAgent);
@@ -675,17 +692,8 @@ describe("PostgreSQL-backed Fastify auth, admin and me API", () => {
     const retriedLinkEvents = await database.sql<
       { stable_key: string }[]
     >`select stable_key from outbox_events where business_id=${a.business.id} and topic='whatsapp.link_requested'`;
-    expect(retriedLinkEvents).toHaveLength(2);
-    expect(
-      new Set(retriedLinkEvents.map((event) => event.stable_key)).size,
-    ).toBe(2);
-    expect(
-      retriedLinkEvents.every((event) =>
-        /^whatsapp\.link_requested:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-          event.stable_key,
-        ),
-      ),
-    ).toBe(true);
+    // A repeated request while one is pending is accepted but never queues a second command.
+    expect(retriedLinkEvents).toEqual(firstLinkEvents);
     expect(
       (
         await request("PUT", "/me/agent", {
@@ -717,5 +725,138 @@ describe("PostgreSQL-backed Fastify auth, admin and me API", () => {
     expect((await request("PUT", url, { ...admin, origin: ORIGIN, body: { responseTiming: policy } })).json<{ responseTiming: typeof policy }>()).toEqual({ responseTiming: policy });
     expect((await request("GET", url, admin)).json<{ responseTiming: typeof policy }>()).toEqual({ responseTiming: policy });
   });
+  test("request ids are random UUIDs, not restart-repeating counters (S19)", async () => {
+    const ids = new Set<string>();
+    for (let i = 0; i < 2; i++) {
+      const body = (await request("GET", "/me/agent")).json();
+      expect(body.requestId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      ids.add(body.requestId);
+    }
+    expect(ids.size).toBe(2);
+  });
+
+  test("agent/profile/status routes: 400 only for validation, 500 for write failures, non-UUID id is 404 (S14)", async () => {
+    const admin = await sharedAdmin();
+    const { business } = await createBusiness("s14@example.test", admin);
+    const tenant = await login("s14@example.test", "tenant initial password safe");
+    const write = { ...tenant, origin: ORIGIN };
+    const agent = { style: "s", businessInstructions: "i", active: false, expectedRevision: 0 };
+    const profile = { displayName: "S14", description: "", address: "" };
+    expect((await request("PUT", "/me/agent", { ...write, body: { style: "incomplete" } })).statusCode).toBe(400);
+    expect((await request("PUT", "/me/business-profile", { ...write, body: {} })).statusCode).toBe(400);
+    const failing = [
+      spyOn(PostgresRepositories.prototype, "saveFullAgent").mockRejectedValue(new Error("db down")),
+      spyOn(PostgresRepositories.prototype, "saveFullProfile").mockRejectedValue(new Error("db down")),
+      spyOn(PostgresRepositories.prototype, "setBusinessStatus").mockRejectedValue(new Error("db down")),
+    ];
+    try {
+      const results = [
+        await request("PUT", "/me/agent", { ...write, body: agent }),
+        await request("PUT", "/me/business-profile", { ...write, body: profile }),
+        await request("PUT", `/admin/businesses/${business.id}/status`, { ...admin, origin: ORIGIN, body: { status: "suspended" } }),
+      ];
+      for (const response of results) {
+        expect(response.statusCode).toBe(500);
+        expect(response.json()).toMatchObject({ code: "INTERNAL_ERROR" });
+      }
+    } finally { for (const spy of failing) spy.mockRestore(); }
+    expect((await database.sql`select status from businesses where id=${business.id}`)[0]!.status).toBe("active");
+    expect(await database.sql`select 1 from agent_configs where business_id=${business.id}`).toHaveLength(0);
+    const status = (id: string, body: object) => request("PUT", `/admin/businesses/${id}/status`, { ...admin, origin: ORIGIN, body });
+    expect((await status("not-a-uuid", { status: "suspended" })).statusCode).toBe(404);
+    expect((await status(business.id, { status: "nope" })).statusCode).toBe(400);
+    expect((await status(business.id, { status: "suspended" })).json().status).toBe("suspended");
+  });
+
+  // Lock order everywhere: businesses row first, audit advisory lock second (status/delete/tenant writes).
+  // rowThenAudit emulates that order and is raced against every real path touching the same business.
+  const rowThenAudit = async (businessId: string, race: () => Promise<{ statusCode: number }>) => {
+    let release!: () => void, locked!: () => void;
+    const ready = new Promise<void>(resolve => { locked = resolve; });
+    const held = database.sql.begin(async tx => {
+      await tx`select id from businesses where id=${businessId} for update`;
+      locked();
+      await new Promise<void>(resolve => { release = resolve; });
+      await tx`select pg_advisory_xact_lock(hashtext(${"audit:" + businessId}))`;
+    });
+    await ready;
+    const pending = race();
+    await Bun.sleep(500);
+    release();
+    const [helper, response] = await Promise.allSettled([held, pending]);
+    expect(helper).toMatchObject({ status: "fulfilled" });
+    expect(response).toMatchObject({ status: "fulfilled" });
+    return (response as PromiseFulfilledResult<{ statusCode: number }>).value;
+  };
+  const auditCount = async (businessId: string, type: string) =>
+    (await database.sql`select count(*)::int n from audit_events where business_id=${businessId} and event_type=${type}`)[0]!.n as number;
+
+  test("failed login racing a row-then-audit writer does not deadlock and is audited (S30)", async () => {
+    const { business } = await createBusiness("s30-failed@example.test", await sharedAdmin());
+    const before = await auditCount(business.id, "auth.login_failed");
+    const response = await rowThenAudit(business.id, () => request("POST", "/auth/login", { origin: ORIGIN, body: { email: "s30-failed@example.test", password: "wrong tenant password" } }));
+    expect(response.statusCode).toBe(401);
+    expect(await auditCount(business.id, "auth.login_failed")).toBe(before + 1);
+  });
+
+  test("successful login racing a row-then-audit writer does not deadlock (S30)", async () => {
+    const { business } = await createBusiness("s30-session@example.test", await sharedAdmin());
+    const response = await rowThenAudit(business.id, () => request("POST", "/auth/login", { origin: ORIGIN, body: { email: "s30-session@example.test", password: "tenant initial password safe" } }));
+    expect(response.statusCode).toBe(200);
+    expect(await auditCount(business.id, "auth.login")).toBe(1);
+  });
+
+  test("status change racing a row-then-audit writer does not deadlock (S30)", async () => {
+    const admin = await sharedAdmin();
+    const { business } = await createBusiness("s30-status@example.test", admin);
+    const response = await rowThenAudit(business.id, () => request("PUT", `/admin/businesses/${business.id}/status`, { ...admin, origin: ORIGIN, body: { status: "suspended" } }));
+    expect(response.statusCode).toBe(200);
+    expect((await database.sql`select status from businesses where id=${business.id}`)[0]!.status).toBe("suspended");
+    expect(await auditCount(business.id, "business.suspended")).toBe(1);
+  });
+
+  test("status change losing a race to deletion answers 404, not 500", async () => {
+    const admin = await sharedAdmin();
+    const { business } = await createBusiness("s30-gone@example.test", admin);
+    let release!: () => void, locked!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const ready = new Promise<void>(resolve => { locked = resolve; });
+    const holder = database.sql.begin(async tx => {
+      await tx`select id from businesses where id=${business.id} for update`;
+      locked();
+      await gate;
+      // Emulate the committed deletion only (the live-write trigger would reject this raw update).
+      await tx`set local session_replication_role = replica`;
+      await tx`update businesses set deleted_at=now() where id=${business.id}`;
+    });
+    await ready;
+    const pending = request("PUT", `/admin/businesses/${business.id}/status`, { ...admin, origin: ORIGIN, body: { status: "suspended" } });
+    await Bun.sleep(300);
+    release();
+    await holder;
+    const response = await pending;
+    expect(response.statusCode).toBe(404);
+    expect((await database.sql`select status from businesses where id=${business.id}`)[0]!.status).toBe("active");
+    expect(await auditCount(business.id, "business.suspended")).toBe(0);
+  });
+
+  test("business deletion racing a row-then-audit writer does not deadlock (S30)", async () => {
+    const admin = await sharedAdmin();
+    const { business } = await createBusiness("s30-delete@example.test", admin);
+    const response = await rowThenAudit(business.id, () => request("DELETE", `/admin/businesses/${business.id}`, { ...admin, origin: ORIGIN }));
+    expect(response.statusCode).toBe(200);
+    expect((await database.sql`select deleted_at is not null deleted from businesses where id=${business.id}`)[0]!.deleted).toBe(true);
+    expect(await auditCount(business.id, "business.deleted")).toBe(1);
+  });
+
+  test("tenant write racing a row-then-audit writer does not deadlock (S30)", async () => {
+    const { business } = await createBusiness("s30-tenant@example.test", await sharedAdmin());
+    const tenant = await login("s30-tenant@example.test", "tenant initial password safe");
+    const profile = { displayName: "Lock order", description: "", address: "" };
+    const response = await rowThenAudit(business.id, () => request("PUT", "/me/business-profile", { ...tenant, origin: ORIGIN, body: profile }));
+    expect(response.statusCode).toBe(200);
+    expect((await database.sql`select display_name from business_profiles where business_id=${business.id}`)[0]!.display_name).toBe("Lock order");
+  });
+
   test("CSRF bootstrap is origin/header/session protected, stable across tabs and compatible with old tokens", csrfBootstrapRegression);
 });

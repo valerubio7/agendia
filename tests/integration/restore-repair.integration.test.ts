@@ -178,3 +178,45 @@ test("repair CLI rejects a missing database URL without printing database detail
     code: 1, stdout: "", stderr: "Restore repair failed: DATABASE_URL is required\n",
   });
 });
+
+test("a repair that fails while applying grants has already cancelled pending work", async () => {
+  const container = await new PostgreSqlContainer("postgres:16-alpine").start();
+  const admin = postgres(container.getConnectionUri(), { max: 1 });
+  const migrator = postgres(migratorUrl(container), { max: 1 });
+  try {
+    await admin.unsafe(`
+      create role agendia_migrator login superuser bypassrls password 'migrator-password';
+      create role agendia_runtime nologin nosuperuser nocreatedb nocreaterole noinherit nobypassrls;
+      create role agendia_admin_runtime nologin nosuperuser nocreatedb nocreaterole noinherit nobypassrls;
+      create role agendia_whatsapp_runtime nologin nosuperuser nocreatedb nocreaterole noinherit nobypassrls;
+      create role agendia_worker_runtime nologin nosuperuser nocreatedb nocreaterole noinherit nobypassrls;
+      create role agendia_business_purge nologin nosuperuser nocreatedb nocreaterole noinherit nobypassrls;
+      create role agendia_api login inherit nosuperuser nocreatedb nocreaterole noreplication nobypassrls password 'api' in role agendia_runtime;
+      create role agendia_admin login inherit nosuperuser nocreatedb nocreaterole noreplication nobypassrls password 'admin' in role agendia_admin_runtime;
+      create role agendia_worker login inherit nosuperuser nocreatedb nocreaterole noreplication nobypassrls password 'worker' in role agendia_worker_runtime;
+      create role agendia_manager login inherit nosuperuser nocreatedb nocreaterole noreplication nobypassrls password 'manager' in role agendia_whatsapp_runtime, agendia_worker_runtime;
+    `);
+    await migrateDatabase(migrator);
+    await migrator`insert into businesses(id,name) values (${business}, 'Synthetic business')`;
+    await migrator`
+      insert into outbox_events(business_id,topic,stable_key,payload)
+      values (${business},'synthetic','unpublished','{}')`;
+    await migrator`revoke select on public.businesses from agendia_runtime`;
+    await migrator.unsafe(`
+      create schema inject; create function inject.block_grants() returns event_trigger language plpgsql
+        as $$ begin raise exception 'injected grant failure'; end $$;
+      create event trigger block_grants on ddl_command_start when tag in ('GRANT')
+        execute function inject.block_grants();
+    `);
+    await expect(repairRestoredDatabase(migratorUrl(container))).rejects.toThrow("injected grant failure");
+    // The probe is still true (grant missing) and no restored work is left to run.
+    const [state] = await migrator<{ runtime_select: boolean; pending: number }[]>`
+      select has_table_privilege('agendia_runtime','public.businesses','SELECT') runtime_select,
+        (select count(*)::int from public.outbox_events where published_at is null) pending`;
+    expect(state).toEqual({ runtime_select: false, pending: 0 });
+  } finally {
+    await migrator.end().catch(() => {});
+    await admin.end().catch(() => {});
+    await container.stop();
+  }
+}, 180_000);

@@ -409,7 +409,7 @@ describe("forced tenant RLS", () => {
     await admin`insert into technical_events (business_id, component, code, severity, safe_details, occurred_at) values (${tenantA}, 'whatsapp-manager', 'whatsapp.send_failed', 'error', ${admin.json({ outboundRef: "out_abc" })}, ${occurredAt})`;
     const projection = await admin<
       { last_technical_activity_at: Date }[]
-    >`select last_technical_activity_at from businesses where id = ${tenantA}`;
+    >`select last_technical_activity_at from admin_business_status where id = ${tenantA}`;
     expect(projection[0]?.last_technical_activity_at.toISOString()).toBe(
       occurredAt,
     );

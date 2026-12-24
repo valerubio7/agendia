@@ -254,7 +254,7 @@ export async function failAi(db: Db, repo: PostgresRepositories, messageId: stri
   await db`select c.id from conversations c join messages m on m.conversation_id=c.id where m.id=${messageId} for update of c`;
   const changed = await db`update messages set processing_state='ai_failed' where id=${messageId} and processing_state='pending'`;
   if (!changed.count) return;
-  await db`update conversations set reply_due_at=null where latest_inbound_id=${messageId}`;
+  // The customer got no reply: keep the released deadline so their next message is answered without a new delay.
   await db`insert into technical_events(business_id,component,code,severity) values(${businessId},'message-worker',${code},'error')`;
   await repo.appendAudit(businessId, {
     eventType: "ai.failed",
