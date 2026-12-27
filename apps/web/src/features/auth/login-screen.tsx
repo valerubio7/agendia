@@ -49,7 +49,7 @@ export function LoginScreen({
                   name="password"
                   type={showPassword ? "text" : "password"}
                   autoComplete="current-password"
-                  minLength={16}
+                  minLength={8}
                   required
                   aria-describedby="login-password-help"
                 />
@@ -63,7 +63,7 @@ export function LoginScreen({
               >
                 {showPassword ? "Ocultar" : "Mostrar"}
               </button>
-              <p id="login-password-help" className="login-help">Al menos 16 caracteres.</p>
+              <p id="login-password-help" className="login-help">Al menos 8 caracteres.</p>
             </div>
             <label className="login-remember"><input type="checkbox" name="remember" /> Mantener sesión iniciada</label>
             <button

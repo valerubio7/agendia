@@ -23,7 +23,8 @@ test("registration has its own branded form and explains the real password requi
   expect(html).toContain('data-ui="register-screen"');
   expect(html).not.toContain('data-ui="login-story"');
   expect(html).toContain('aria-describedby="register-password-help"');
-  expect(html).toContain("Al menos 16 caracteres");
+  expect(html).toContain("Al menos 8 caracteres");
+  expect(html).toContain('minLength="8"');
   expect(html).toContain('href="/login"');
 });
 test("completed registration shows approval feedback without a busy submission", () => {

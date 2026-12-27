@@ -17,7 +17,7 @@ export function registerAuthRoutes(
 ) {
   app.post("/auth/register", async (request, reply) => {
     if (!originOk(request)) return fail(reply, request, 403, "FORBIDDEN", "Origin rejected");
-    const parsed = z.object({ name: z.string().trim().min(1).max(160), email: z.string().trim().email().max(254), password: z.string().min(16).max(1024) }).safeParse(request.body);
+    const parsed = z.object({ name: z.string().trim().min(1).max(160), email: z.string().trim().email().max(254), password: z.string().min(8).max(1024) }).safeParse(request.body);
     if (!parsed.success || parsed.data.name.includes("\0")) return fail(reply, request, 400, "VALIDATION_FAILED", "Invalid registration data");
     const admitted = await pools.api.run(undefined, repo => repo.admitRegistration(digestOpaqueToken(request.ip))).catch(() => false);
     if (!admitted) {

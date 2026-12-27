@@ -15,9 +15,9 @@ export function RegisterScreen({ pending, success = false, feedback, submitActio
       <form onSubmit={submitAction} aria-busy={pending}>
         <label>Nombre del negocio<input name="name" autoComplete="organization" required maxLength={160} pattern={".*\\S.*"} /></label>
         <label>Correo<input name="email" type="email" autoComplete="email" required /></label>
-        <label>Contraseña<input name="password" type="password" autoComplete="new-password" minLength={16} required aria-describedby="register-password-help" /></label>
-        <p id="register-password-help">Al menos 16 caracteres.</p>
-        <label>Repetir contraseña<input name="passwordConfirmation" type="password" autoComplete="new-password" minLength={16} required /></label>
+        <label>Contraseña<input name="password" type="password" autoComplete="new-password" minLength={8} required aria-describedby="register-password-help" /></label>
+        <p id="register-password-help">Al menos 8 caracteres.</p>
+        <label>Repetir contraseña<input name="passwordConfirmation" type="password" autoComplete="new-password" minLength={8} required /></label>
         <button disabled={pending || success} type="submit">{pending ? "Enviando…" : success ? "Solicitud enviada" : "Solicitar acceso"}</button>
       </form>
       <footer><a href="/login">Volver a iniciar sesión</a></footer>
