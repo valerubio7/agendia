@@ -89,12 +89,14 @@ export function TurnosDetail({ row, now, disabled, mutate, change }: {
         <button id="turnos-save-notes" disabled={locked} type="submit">Guardar notas</button>
         <button disabled={locked} type="button" onClick={() => { setEditingNotes(false); scheduleFocus("edit-notes"); }}>Cancelar notas</button>
       </form>}
-      {!confirmation ? <div className="turnos-toolbar" role="group" aria-label="Acciones de estado">
+      {!confirmation ? <><div className="turnos-toolbar" role="group" aria-label="Acciones de estado">
         {([ ["cancelled", "Cancelar turno"], ["done", "Marcar completado"], ["no_show", "Marcar ausente"] ] as const).map(([state, label]) =>
-          <button key={state} id={`turnos-action-${state}`} disabled={locked || editingNotes || (state !== "cancelled" && !started)} onClick={() => {
+          <button key={state} id={`turnos-action-${state}`} disabled={locked || editingNotes || (state !== "cancelled" && !started)}
+            aria-describedby={state !== "cancelled" && !started ? "turnos-state-hint" : undefined} onClick={() => {
             setConfirmation(state); scheduleFocus("cancel-state");
           }}>{label}</button>)}
-      </div> : <section className="turnos-confirmation" aria-label="Confirmar estado del turno">
+      </div>
+      {!started && <p id="turnos-state-hint">Completado y ausente se habilitan cuando empiece el turno.</p>}</> : <section className="turnos-confirmation" aria-label="Confirmar estado del turno">
         <h3>Confirmar: {turnoStates[confirmation]}</h3>
         <p>Esta acción es definitiva. El turno no se puede reabrir y no se envía WhatsApp.</p>
         <button id="turnos-confirm-state" disabled={locked} onClick={() => void saveState()}>Confirmar estado</button>

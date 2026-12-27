@@ -41,7 +41,7 @@ export function WhatsAppPanelContent({ status, feedback, qrDataUrl, linking, lin
     <hr />
     <div className="wa-panel-status" data-ui="whatsapp-status" data-status={view.key}>
       <span className="wa-panel-symbol"><IntegrationIcon name={connected ? "check" : "message"} /></span>
-      <span className="wa-panel-summary"><strong>{title}</strong><span>{summary}</span></span>
+      <span className="wa-panel-summary"><strong>{title}</strong><span id="wa-panel-summary">{summary}</span></span>
       <span className="wa-panel-indicator" role="status">{view.label}</span>
     </div>
     <div data-ui="whatsapp-link-panel">
@@ -64,10 +64,11 @@ export function WhatsAppPanelContent({ status, feedback, qrDataUrl, linking, lin
       </details>}
       <div className="wa-panel-lower">
         <div className="wa-panel-annotation">
-          <small>{connected ? "Canal verificado por WhatsApp." : "El QR es temporal y no expone credenciales persistentes."}</small>
+          <small>{connected ? "Canal verificado por WhatsApp." : "El código QR es temporal: escanealo en el momento."}</small>
           {feedback}
         </div>
-        <button type="button" className={`integration-button ${connected ? "wa-panel-confirmed" : "integration-primary"}`} disabled={!view.known || connected || linking} onClick={linkAction}>
+        <button type="button" className={`integration-button ${connected ? "wa-panel-confirmed" : "integration-primary"}`} disabled={!view.known || connected || linking}
+          aria-describedby={view.known ? undefined : "wa-panel-summary"} onClick={linkAction}>
           {!connected && <IntegrationIcon name={qrDataUrl ? "check" : "message"} />}{buttonLabel}
         </button>
       </div>

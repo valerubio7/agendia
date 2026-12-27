@@ -588,6 +588,8 @@ test("Turnos navigation and real manual booking lifecycle", async ({ browser, pa
     await expect(detail.getByText("Profesional uno", { exact: true })).toBeVisible();
     await expect(detail.getByRole("button", { name: "Marcar completado", exact: true })).toBeDisabled();
     await expect(detail.getByRole("button", { name: "Marcar ausente", exact: true })).toBeDisabled();
+    await expect(detail.getByRole("button", { name: "Marcar completado", exact: true })).toHaveAccessibleDescription("Completado y ausente se habilitan cuando empiece el turno.");
+    await expect(detail.getByRole("button", { name: "Marcar ausente", exact: true })).toHaveAccessibleDescription("Completado y ausente se habilitan cuando empiece el turno.");
 
     const updateService = await business.request.put(`${system.webUrl}/api/me/services/${service.id}`, {
       headers, data: { name: "Consulta actual", durationMinutes: 60, priceArs: 9000 },
@@ -874,13 +876,13 @@ test("Turnos mounted read recovery, stale availability, session ownership and un
       await route.abort("failed");
     });
     await form.getByRole("button", { name: "Confirmar turno", exact: true }).click();
-    await expect(form.getByRole("alert")).toContainText("El turno podría haberse guardado");
+    await expect(form.getByRole("alert")).toContainText("No pudimos confirmar si el turno se guardó");
     await expect(screen.locator(".toast-area")).toHaveCount(0);
     await expect(form.getByRole("button", { name: "Confirmar turno", exact: true })).toBeDisabled();
     expect(post).toBe(1);
     await expect(screen.getByRole("button", { name: "Consultar resultado guardado", exact: true })).toBeVisible();
     const newTurn = screen.getByRole("button", { name: "Nuevo turno", exact: true, includeHidden: true });
-    const uncertaintyWarning = screen.locator('.turnos-feedback > [role="alert"]').filter({ hasText: "El turno podría haberse guardado" });
+    const uncertaintyWarning = screen.locator('.turnos-feedback > [role="alert"]').filter({ hasText: "No pudimos confirmar si el turno se guardó" });
     await expect(newTurn).toBeDisabled(); // An ambiguous write must not be bypassed by opening a fresh form.
     await newTurn.evaluate(element => element.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     await expect(form.getByRole("button", { name: "Confirmar turno", exact: true })).toBeDisabled();
@@ -918,13 +920,13 @@ test("Turnos mounted read recovery, stale availability, session ownership and un
     expect(await setup.read("clients")).toHaveLength(1); // This routed abort did not reach persistence.
     await business.screenshot({ path: testInfo.outputPath("turnos-uncertainty-readonly-inspection.png"), fullPage: true });
     await screen.getByRole("button", { name: "Consultar resultado guardado", exact: true }).click();
-    await expect(screen.getByText(/Todavía no hay una recepción confirmada/)).toBeVisible();
+    await expect(screen.getByText(/Todavía no sabemos si se guardó/)).toBeVisible();
     await expect(newTurn).toBeDisabled();
     expect(post).toBe(1);
-    await screen.getByRole("button", { name: "Cancelar solicitud pendiente", exact: true }).click();
-    await expect(screen.getByText(/No cancela un turno ni revierte/)).toBeVisible();
+    await screen.getByRole("button", { name: "Descartar intento", exact: true }).click();
+    await expect(screen.getByText(/Si ya se guardó, el turno queda como está/)).toBeVisible();
     const fenceResponse = business.waitForResponse(response => response.request().method() === "POST" && /appointment-operations\/.*\/cancel$/.test(response.url()));
-    await screen.getByRole("button", { name: "Confirmar cancelación de solicitud", exact: true }).click();
+    await screen.getByRole("button", { name: "Sí, descartar", exact: true }).click();
     expect((await fenceResponse).status()).toBe(200);
     await expect(newTurn).toBeEnabled();
     await expect(screen.getByRole("button", { name: "Consultar resultado guardado", exact: true })).toHaveCount(0);
@@ -1041,6 +1043,7 @@ test("Turnos uncapped all-state calendars and clock locks with UI-mocked attenda
     await expect(detail.getByRole("button", { name: "Modificar turno", exact: true })).toBeEnabled();
     await expect(detail.getByRole("button", { name: "Marcar completado", exact: true })).toBeDisabled();
     await expect(detail.getByRole("button", { name: "Marcar ausente", exact: true })).toBeDisabled();
+    await expect(detail.getByText("Completado y ausente se habilitan cuando empiece el turno.", { exact: true })).toBeVisible();
     await business.clock.setSystemTime(new Date(startMs));
     await business.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(detail.getByRole("button", { name: "Modificar turno", exact: true })).toHaveCount(0);
@@ -1112,7 +1115,7 @@ test("Turnos mounted read recovery resolves a persisted PATCH without blocking u
       await route.abort("failed");
     });
     await notes.getByRole("button", { name: "Guardar notas", exact: true }).click();
-    const warning = screen.locator('.turnos-feedback > [role="alert"]').filter({ hasText: "El turno podría haberse guardado" });
+    const warning = screen.locator('.turnos-feedback > [role="alert"]').filter({ hasText: "No pudimos confirmar si el turno se guardó" });
     await expect(warning).toBeVisible();
     expect((await setup.read(`appointments/${saved.id}`)).notes).toBe("Persistió sin respuesta al navegador");
     expect(writes).toBe(1);
@@ -1221,7 +1224,7 @@ test("Turnos stale receipt never replaces current state and requires GET-only fr
       });
       await form.getByRole("button", { name: "Guardar notas", exact: true }).click();
       await lossCompletion;
-      await expect(screen.locator('.turnos-feedback > [role="alert"]').filter({ hasText: "El turno podría haberse guardado" })).toBeVisible();
+      await expect(screen.locator('.turnos-feedback > [role="alert"]').filter({ hasText: "No pudimos confirmar si el turno se guardó" })).toBeVisible();
       await expect(screen.getByRole("button", { name: "Consultar resultado guardado", exact: true })).toBeVisible();
       await business.unroute(`**/api/me/appointments/${saved.id}/notes`);
       // Another authenticated session advances the record after the receipt was committed.
@@ -1247,7 +1250,7 @@ test("Turnos stale receipt never replaces current state and requires GET-only fr
       await business.route("**/api/me/appointments?*", route => route.fulfill({ status: 500, contentType: "application/json", body: '{"code":"INTERNAL_ERROR"}' }));
       await screen.getByRole("button", { name: "Consultar resultado guardado", exact: true }).click();
       await expect(screen.getByRole("button", { name: "Consultar resultado guardado", exact: true })).toHaveCount(0);
-      await expect(screen.getByText(/No pudimos verificar el estado actual del turno/)).toBeVisible();
+      await expect(screen.getByText(/no pudimos actualizar los datos de este turno/)).toBeVisible();
       if (inspected) {
         await expect(detail.getByText("Cancelado", { exact: true })).toBeVisible();
         await expect(detail.getByText("Current newer notes", { exact: true })).toBeVisible();
@@ -1272,7 +1275,7 @@ test("Turnos stale receipt never replaces current state and requires GET-only fr
       await business.unroute(`**/api/me/appointments/${saved.id}`);
       await business.unroute("**/api/me/appointments?*");
       await screen.getByRole("button", { name: "Actualizar estado actual", exact: true }).click();
-      await expect(screen.getByText(/No pudimos verificar el estado actual del turno/)).toHaveCount(0);
+      await expect(screen.getByText(/no pudimos actualizar los datos de este turno/)).toHaveCount(0);
       await expect(detail.getByText("Cancelado", { exact: true })).toBeVisible();
       await expect(detail.getByText("Current newer notes", { exact: true })).toBeVisible();
       await expect(detail.getByRole("button", { name: "Editar notas", exact: true })).toHaveCount(0);
@@ -1334,7 +1337,7 @@ for (const path of ["/turnos", "/inicio", "/services"] as const) test(`Turnos mo
       await route.abort("failed");
     });
     await form.getByRole("button", { name: "Confirmar turno", exact: true }).click();
-    await expect(form.getByRole("alert")).toContainText("El turno podría haberse guardado");
+    await expect(form.getByRole("alert")).toContainText("No pudimos confirmar si el turno se guardó");
     expect(post).toBe(1);
     expect(await setup.read("appointments")).toHaveLength(1);
     expect(await setup.read("clients")).toHaveLength(2);
@@ -1354,7 +1357,7 @@ for (const path of ["/turnos", "/inicio", "/services"] as const) test(`Turnos mo
       await refresh.click();
       expect((await readNewDay).status()).toBe(200);
       await expect(today.getByRole("button", { name: /Nueva Guardada/ })).toBeVisible();
-      await expect(screen.getByRole("alert")).toContainText("El turno podría haberse guardado");
+      await expect(screen.getByRole("alert")).toContainText("No pudimos confirmar si el turno se guardó");
       await expect(newTurn).toBeDisabled();
       expect(post).toBe(1);
     }
@@ -1378,7 +1381,7 @@ for (const path of ["/turnos", "/inicio", "/services"] as const) test(`Turnos mo
     expect(receipt.status()).toBe(200);
     expect(await receipt.json()).toMatchObject({ state: "completed", appointment: { id: savedId, startMs: setup.offer.startMs } });
     if (path === "/turnos") {
-      await expect(screen.getByText(/No pudimos verificar el estado actual del turno/)).toBeVisible();
+      await expect(screen.getByText(/no pudimos actualizar los datos de este turno/)).toBeVisible();
       await expect(agenda.locator(".ag-avail-line")).toHaveCount(0);
       await expect(agenda.locator(".ag-head-fact strong")).toHaveText("—");
       await expect(agenda.getByText("No hay turnos para este día.")).toHaveCount(0);

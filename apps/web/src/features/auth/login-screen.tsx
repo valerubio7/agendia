@@ -1,4 +1,6 @@
-import type { FormEventHandler, ReactNode } from "react";
+"use client";
+
+import { useState, type FormEventHandler, type ReactNode } from "react";
 import { Brand } from "../../components/brand";
 
 type LoginScreenProps = {
@@ -16,6 +18,7 @@ export function LoginScreen({
   loginPending,
   submitAction,
 }: LoginScreenProps) {
+  const [showPassword, setShowPassword] = useState(false);
   return (
     <main className="login-frame" data-ui="login-frame">
       <section
@@ -39,16 +42,29 @@ export function LoginScreen({
                 required
               />
             </label>
-            <label className="login-field">
-              Contraseña
-              <input
-                name="password"
-                type="password"
-                autoComplete="current-password"
-                minLength={16}
-                required
-              />
-            </label>
+            <div className="login-password">
+              <label className="login-field">
+                Contraseña
+                <input
+                  name="password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  minLength={16}
+                  required
+                  aria-describedby="login-password-help"
+                />
+              </label>
+              <button
+                className="login-password-toggle"
+                type="button"
+                aria-label="Mostrar contraseña"
+                aria-pressed={showPassword}
+                onClick={() => setShowPassword(shown => !shown)}
+              >
+                {showPassword ? "Ocultar" : "Mostrar"}
+              </button>
+              <p id="login-password-help" className="login-help">Al menos 16 caracteres.</p>
+            </div>
             <label className="login-remember"><input type="checkbox" name="remember" /> Mantener sesión iniciada</label>
             <button
               className="login-submit"
