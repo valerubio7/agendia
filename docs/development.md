@@ -59,7 +59,7 @@ AGENDIA_API_ORIGIN=http://127.0.0.1:3001 \
 La API lee el `.env` de la raíz. La web cambia de directorio con `--cwd`, así que le pasamos el destino de su [proxy `/api`](../apps/web/next.config.ts) en el comando.
 
 1. Entrá en [Administración](http://localhost:3000/admin/login) con el administrador inicial. Si aparece **Negocios**, ya comprobaste el acceso desde la web con la API y la base local.
-2. En una ventana privada, [solicitá acceso](http://localhost:3000/register) con un negocio ficticio, otro correo y una contraseña de al menos 16 caracteres. La solicitud queda pendiente.
+2. En una ventana privada, [solicitá acceso](http://localhost:3000/register) con un negocio ficticio, otro correo y una contraseña de al menos 8 caracteres. La solicitud queda pendiente.
 3. Aprobala en **Negocios**. Después entrá al [panel del negocio](http://localhost:3000/login) con su propia cuenta. Al día siguiente usá esa misma cuenta: no hace falta registrar el negocio otra vez.
 
 **Si solo vas a trabajar en el panel, ya podés parar acá.**

@@ -16,7 +16,7 @@ export type TurnosMutation = (save: (signal: AbortSignal) => Promise<Appointment
 type Read<T> = { value: T; pending: boolean; error: string };
 type Operation = AppointmentOperationContext & { businessId: string; identityId: string };
 const read = <T,>(value: T): Read<T> => ({ value, pending: false, error: "" });
-const unknownMessage = "No pudimos confirmar el resultado. El turno podría haberse guardado. Consultá el resultado guardado; no repetimos la operación.";
+const unknownMessage = "No pudimos confirmar si el turno se guardó. Tocá «Consultar resultado guardado» antes de volver a cargarlo, así no queda duplicado.";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // In-memory intent from the authenticated Clients screen, never from the URL.
@@ -321,7 +321,7 @@ function TurnosWorkspace({ disabled, sessionActive, clientFlow, floating = false
           if (op.kind === "create" && editor === "create") {
             selected.current = currentId; setDetail(read(null)); setEditor(null);
           }
-          setNotice("Operación guardada. Verificando el estado actual del turno…");
+          setNotice("Cambio guardado. Actualizando los datos del turno…");
         }
         storeOperations(operationRef.current.filter(item => item.key !== op.key));
         setFence(null);
@@ -333,7 +333,7 @@ function TurnosWorkspace({ disabled, sessionActive, clientFlow, floating = false
         if (currentId) void loadCurrent(currentId, true);
         else if (selected.current) void loadDetail();
       } else setInspection(state => ({ ...state, [op.key]: receipt.state === "pending"
-        ? "La solicitud sigue en curso. No la repetimos." : "Todavía no hay una recepción confirmada. Esto no demuestra que la solicitud no pueda llegar más tarde." }));
+        ? "Todavía se está procesando. Esperá unos segundos y volvé a consultar." : "Todavía no sabemos si se guardó. Puede tardar unos minutos: volvé a consultar o descartá el intento." }));
     } catch (cause) {
       if (owns(generation, controller) && receiptRequests.current.get(op.key) === controller)
         setInspection(state => ({ ...state, [op.key]: api.errorMessage(cause) }));
@@ -417,21 +417,21 @@ function TurnosWorkspace({ disabled, sessionActive, clientFlow, floating = false
   const feedback = <div className="turnos-feedback">
     {notice && notice !== "Turno guardado" && <p role="status">{notice}</p>}
     {error && (!dialogVisible || !editor || catalog.pending || catalog.error) && <PanelInlineError message={error} />}
-    {!scopeReady && !disabled && (!floating || error) && <button disabled={pending} onClick={() => void loadScope()}>Actualizar autorización</button>}
+    {!scopeReady && !disabled && (!floating || error) && <button disabled={pending} onClick={() => void loadScope()}>Reintentar</button>}
     {Object.entries(freshness).map(([id, state]) => <section className="turnos-recovery" key={id} aria-label="Estado actual del turno">
       {state === "failed"
-        ? <PanelInlineError message="No pudimos verificar el estado actual del turno. La operación se guardó; los datos visibles pueden no estar actualizados. Solo este turno permanece protegido." />
-        : <p role="status">Verificando el estado actual del turno. La recepción histórica no reemplaza los datos actuales.</p>}
+        ? <PanelInlineError message="El cambio se guardó, pero no pudimos actualizar los datos de este turno. Tocá «Actualizar estado actual» para verlos." />
+        : <p role="status">Actualizando los datos del turno…</p>}
       <button disabled={locked || state === "pending"} onClick={() => void loadCurrent(id, true)}>Actualizar estado actual</button>
     </section>)}
     {operations.map(op => <section className="turnos-recovery" key={op.key} aria-label="Recuperar solicitud de turno">
-      <p>Solicitud {op.kind === "create" ? "de creación" : "de modificación"} sin resolver. Otros turnos siguen disponibles.</p>
+      <p>No sabemos si se guardó {op.kind === "create" ? "el turno nuevo" : "el cambio del turno"}. Podés seguir usando el resto de la agenda.</p>
       {inspection[op.key] && <p role="status">{inspection[op.key]}</p>}
       <button disabled={locked || reading.includes(op.key)} onClick={() => void recover(op)}>Consultar resultado guardado</button>
-      {fence !== op.key ? <button disabled={locked || reading.includes(op.key)} onClick={() => setFence(op.key)}>Cancelar solicitud pendiente</button>
-        : <><p>Esto impide que esta solicitud pendiente se ejecute más tarde. No cancela un turno ni revierte un cambio ya guardado.</p>
-          <button disabled={locked || reading.includes(op.key)} onClick={() => void recover(op, true)}>Confirmar cancelación de solicitud</button>
-          <button disabled={locked || reading.includes(op.key)} onClick={() => setFence(null)}>Volver sin cancelar solicitud</button></>}
+      {fence !== op.key ? <button disabled={locked || reading.includes(op.key)} onClick={() => setFence(op.key)}>Descartar intento</button>
+        : <><p>Si todavía no se guardó, ya no se va a guardar. Si ya se guardó, el turno queda como está.</p>
+          <button disabled={locked || reading.includes(op.key)} onClick={() => void recover(op, true)}>Sí, descartar</button>
+          <button disabled={locked || reading.includes(op.key)} onClick={() => setFence(null)}>No descartar</button></>}
     </section>)}
     </div>;
   const listError = list.error && (notice ? "El turno se guardó, pero no pudimos actualizar la lista." : list.error);

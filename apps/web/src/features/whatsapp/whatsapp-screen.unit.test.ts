@@ -63,6 +63,23 @@ describe("WhatsApp recovery action", () => {
     expect(html).toMatch(/<button\b[^>]*disabled=""/);
     expect(html).toContain(status === "connected" ? "WhatsApp vinculado" : "Estado no disponible");
   });
+
+  test("explains why the action is disabled when the state is unavailable", () => {
+    const html = renderToStaticMarkup(createElement(WhatsAppPanelContent, {
+      status: { status: "connecting" as WhatsAppStatus["status"] },
+      feedback: null, qrDataUrl: null, linking: false, linkAction: () => {},
+    }));
+    expect(html).toMatch(/<button\b[^>]*aria-describedby="wa-panel-summary"/);
+    expect(html).toContain(`<span id="wa-panel-summary">${resolveWhatsAppStatusView("connecting").explanation}</span>`);
+  });
+
+  test("describes the temporary QR in plain words", () => {
+    const html = renderToStaticMarkup(createElement(WhatsAppPanelContent, {
+      status: { status: "link_required" }, feedback: null, qrDataUrl: null, linking: false, linkAction: () => {},
+    }));
+    expect(html).toContain("El código QR es temporal: escanealo en el momento.");
+    expect(html).not.toMatch(/<button\b[^>]*aria-describedby/);
+  });
 });
 
 describe("WhatsApp QR request feedback", () => {

@@ -81,6 +81,14 @@ test("login preserves its approved semantic, responsive, and pending-state contr
   await expect(password).toHaveAttribute("name", "password");
   await expect(password).toHaveAttribute("type", "password");
   await expect(password).toHaveAttribute("autocomplete", "current-password");
+  await expect(password).toHaveAccessibleDescription("Al menos 8 caracteres.");
+  const reveal = formPanel.getByRole("button", { name: "Mostrar contraseña", exact: true });
+  await expect(reveal).toHaveAttribute("aria-pressed", "false");
+  await reveal.click();
+  await expect(password).toHaveAttribute("type", "text");
+  await expect(reveal).toHaveAttribute("aria-pressed", "true");
+  await reveal.click();
+  await expect(password).toHaveAttribute("type", "password");
   await expect(email).toHaveAttribute("required", "");
   await expect(password).toHaveAttribute("required", "");
   expect(
@@ -93,7 +101,7 @@ test("login preserves its approved semantic, responsive, and pending-state contr
       (element: HTMLInputElement) => element.labels?.length ?? 0,
     ),
   ).toBeGreaterThan(0);
-  await expect(password).toHaveAttribute("minlength", "16");
+  await expect(password).toHaveAttribute("minlength", "8");
 
   const submit = formPanel.getByRole("button", {
     name: "Ingresar",
@@ -105,6 +113,8 @@ test("login preserves its approved semantic, responsive, and pending-state contr
     await email.focus();
     await page.keyboard.press("Tab");
     await expect(password).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(reveal).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(remember).toBeFocused();
     await page.keyboard.press("Tab");

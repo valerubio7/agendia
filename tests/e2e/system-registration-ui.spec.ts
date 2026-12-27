@@ -20,7 +20,7 @@ test("registration is a branded, responsive form separate from unchanged login",
     await page.goto(`${system.webUrl}/register`);
     const registration = page.locator('[data-ui="register-screen"]');
     await expect(registration.getByRole("img", { name: "agendIA" })).toBeVisible();
-    await expect(registration.getByLabel("Contraseña", { exact: true })).toHaveAccessibleDescription("Al menos 16 caracteres.");
+    await expect(registration.getByLabel("Contraseña", { exact: true })).toHaveAccessibleDescription("Al menos 8 caracteres.");
     await expect(registration.getByRole("link", { name: "Volver a iniciar sesión" })).toHaveAttribute("href", "/login");
     await expect(page.locator('[data-ui="login-story"]')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

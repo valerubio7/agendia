@@ -150,7 +150,7 @@ test("the redesigned WhatsApp screen completes the real linking lifecycle respon
     await expect(currentStatus).toHaveText(/^(Requiere vinculación|Desconectado)$/);
     await expect(qrImage).toBeHidden();
     await expectNoHorizontalOverflow(tenantPage);
-    await expect(screen.getByText("El QR es temporal y no expone credenciales persistentes.", { exact: true })).toBeVisible();
+    await expect(screen.getByText("El código QR es temporal: escanealo en el momento.", { exact: true })).toBeVisible();
     const action = linkPanel.getByRole("button");
     await expect(action).toHaveText("Vincular WhatsApp");
     await expect(action).toBeEnabled();

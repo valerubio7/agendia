@@ -130,6 +130,16 @@ test("registration validates origin and input; administrative manual creation is
   expect(manual.statusCode).toBe(404);
 });
 
+test("registration accepts an eight-character password and that account can sign in after approval", async () => {
+  expect((await register("seven@example.test", { password: "1234567" })).statusCode).toBe(400);
+  expect(await database.sql`select 1 from pending_registrations where email='seven@example.test'`).toHaveLength(0);
+  expect((await register("eight@example.test", { password: "clave8ch" })).statusCode).toBe(202);
+  const request = ((await list()).json() as { id: string; email: string }[]).find(row => row.email === "eight@example.test");
+  expect((await decide(request!.id, "approve")).statusCode).toBe(200);
+  const signedIn = await app.inject({ method: "POST", url: "/auth/login", headers: { origin }, payload: { email: "eight@example.test", password: "clave8ch" } });
+  expect(signedIn.statusCode).toBe(200);
+});
+
 test("duplicate pending and existing account registrations cannot replace credentials", async () => {
   expect((await register("duplicate@example.test")).statusCode).toBe(202);
   const accepted = await register("DUPLICATE@example.test", { password: "another secure password" });

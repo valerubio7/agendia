@@ -277,6 +277,29 @@ main.login-frame {
 .login-remember input { width: 1.1rem; height: 1.1rem; accent-color: var(--pine-deep); }
 .login-remember input:focus-visible { outline: 2px solid rgb(168, 58, 26); outline-offset: 3px; }
 
+/* Toggle sits over the right edge of the password input (label row + 3.25rem input). */
+.login-password { position: relative; display: grid; gap: 0.35rem; }
+.login-password .login-field input { padding-right: 5.5rem; }
+.login-password-toggle {
+  position: absolute;
+  top: calc(0.875rem * 1.45 + 0.45rem);
+  right: 0.25rem;
+  min-width: 44px;
+  min-height: 2.75rem;
+  margin-top: 0.25rem;
+  padding: 0 0.75rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: var(--pine-deep);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.login-password-toggle:focus-visible { outline: 0.2rem solid var(--focus); outline-offset: 0.1rem; }
+.login-help { margin: 0; color: var(--ink-2); font-size: 0.8125rem; }
+
 .login-submit {
   width: 100%;
   min-height: 3.25rem;

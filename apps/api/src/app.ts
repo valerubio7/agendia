@@ -40,7 +40,7 @@ export interface ApiOptions {
 }
 const credentials = z.object({
   email: z.string().email(),
-  password: z.string().min(16),
+  password: z.string().min(8),
   remember: z.boolean().optional(),
 });
 
